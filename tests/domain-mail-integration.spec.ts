@@ -85,6 +85,16 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     expect(result).toEqual({ error: "continuation_invalid", diagnostic: "next_link_path" });
     expect(f.send).toHaveBeenCalledOnce();
   });
+  it("reports a missing folder grant before acquiring a token or calling Graph", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:inbox"] });
+    const input = { connectionId, folderId: "custom-folder" };
+
+    await expect(f.harness.executeTool("mail-list-messages", input, identity)).resolves.toEqual({ error: "operation_forbidden" });
+    await expect(f.harness.executeTool("mail-get-message", { ...input, messageId: "message" }, identity)).resolves.toEqual({ error: "operation_forbidden" });
+    expect(f.token).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
   it("draft preparation only reads Drafts through a fixed immutable-ID header and requires explicit read grant", async () => {
     const f = fixture();
     const prepared = await f.harness.executeTool("mail-prepare-create-draft", { connectionId, draftsFolderId: "drafts", message }, identity);

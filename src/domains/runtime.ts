@@ -167,7 +167,8 @@ export class DomainRuntime {
           client = await this.#client(base.identity.companyId);
         } catch (error) {
           // No transport was entered; a rejected preflight is a definite failure.
-          throw error instanceof GraphError ? error : new GraphError("authority_unavailable");
+          if (error instanceof GraphError || (!base.snapshot && error instanceof GovernanceError)) throw error;
+          throw new GraphError("authority_unavailable");
         }
         this.#guard();
         const scope = this.#scope.getStore()!;
