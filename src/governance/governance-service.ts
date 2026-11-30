@@ -196,7 +196,7 @@ export class GovernanceService {
     await this.#currentAgent(input.identity);
     const policy = await this.getPolicy(record.companyId, record.connectionId);
     authorizePolicy(policy, input.identity, record.operationType, record.resource);
-    return publicOperation(record);
+    return publicOperation(record, this.#now().getTime());
   }
 
   async getResult(input: { identity: AgentIdentity; operationId: string }) {
@@ -242,7 +242,8 @@ export class GovernanceService {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new GovernanceError("limit_invalid");
     const rows = await this.#storage(() => this.#store.listOperations(input.companyId, limit));
     if (rows.length > limit || rows.some((row) => row.companyId !== input.companyId)) throw new GovernanceError("storage_unavailable");
-    return rows.map(publicOperation);
+    const now = this.#now().getTime();
+    return rows.map((row) => publicOperation(row, now));
   }
 
   async recover(companyId: string, olderThan: string): Promise<number> {
@@ -330,8 +331,12 @@ export class GovernanceService {
 }
 
 function hash(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
-function publicOperation(record: OperationRecord): PublicOperation {
+function publicOperation(record: OperationRecord, now?: number): PublicOperation {
   const { envelope: _envelope, tenantId: _tenantId, homeAccountId: _homeAccountId, privateResultEnvelope: _private, privateResultExpiresAt: _privateExpiry, ...metadata } = record;
+  // The retention job may not have run when a reader checks the deadline.
+  if (now !== undefined && (record.state === "pending" || record.state === "approved") && Date.parse(record.expiresAt) <= now) {
+    metadata.state = "expired";
+  }
   metadata.result = publicResult(metadata.result);
   return immutableJson(metadata, MAX_RESULT_BYTES + 256 * 1024);
 }

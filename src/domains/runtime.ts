@@ -243,8 +243,15 @@ export class DomainRuntime {
           if (tool.name.includes("-prepare-")) {
             const prepared = await module.prepare(tool.name, params, context);
             await context.assertCurrent();
-            return { data: await this.input.service().prepare({ identity, connectionId, ...prepared,
-              expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } }) };
+            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared,
+              expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } });
+            if (prepared.operationType === "mail-send") {
+              const content = `Mail prepared, awaiting approval in plugin settings. Expires at ${operation.expiresAt}. ` +
+                `Operator review path: Settings → Plugins → Microsoft 365 → Open account → Action approvals and account setup → Refresh requests. ` +
+                `Request ${operation.id}: Review exact operation → Approve this exact operation → Execute approved operation now.`;
+              return { data: operation, content };
+            }
+            return { data: operation };
           }
           const data = await module.read(tool.name, params, context);
           await context.assertCurrent();

@@ -403,6 +403,26 @@ describe("GovernanceService", () => {
     expect(outcome.state).toBe("failed"); expect(executor).not.toHaveBeenCalled();
   });
 
+  it("reports expired pending or approved operations before the retention job runs", async () => {
+    const f = fixture();
+    const pending = await f.service.prepare({ ...request, ttlMs: 1_000 });
+    const approved = await f.service.prepare({ ...request, ttlMs: 1_000 });
+    await f.approve(approved.id, approved.snapshotHash);
+    const status = (operationId: string) => f.service.status({ identity, operationId });
+    expect(await status(pending.id)).toMatchObject({ state: "pending" });
+    expect(await status(approved.id)).toMatchObject({ state: "approved" });
+
+    f.setNow("2026-11-19T12:00:01Z");
+    expect(await status(pending.id)).toMatchObject({ state: "expired", decisionUserId: null });
+    expect(await status(approved.id)).toMatchObject({ state: "expired", decisionUserId: "user-a" });
+    expect(await f.service.list({ companyId: identity.companyId })).toMatchObject([
+      { id: pending.id, state: "expired" },
+      { id: approved.id, state: "expired" },
+    ]);
+    expect(f.operations.get(pending.id)?.state).toBe("pending");
+    expect(f.operations.get(approved.id)?.state).toBe("approved");
+  });
+
   it("does not execute after expiry or approval revocation", async () => {
     const executor = vi.fn(async () => ({ state: "succeeded" as const, result: null }));
     const f = fixture(executor); const op = await f.service.prepare({ ...request, ttlMs: 1_000 });

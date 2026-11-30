@@ -71,6 +71,10 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const prepared = await f.harness.executeTool("mail-prepare-send", { connectionId, message }, hostContext);
     expect(prepared).toHaveProperty("data");
     const operation = prepared.data as unknown as OperationRecord;
+    expect(prepared.content).toContain("Action approvals and account setup → Refresh requests");
+    expect(prepared.content).toContain("Execute approved operation now");
+    expect(prepared.content).toContain(operation.id);
+    expect(prepared.content).toContain(operation.expiresAt);
     expect(f.records.get(operation.id)?.projectId).toBeNull();
     await expect(f.service.status({ identity, operationId: operation.id })).rejects.toThrow("operation_not_found");
     expect(await f.service.status({ identity: projectless, operationId: operation.id })).toMatchObject({ state: "pending" });
