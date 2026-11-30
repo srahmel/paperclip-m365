@@ -63,7 +63,8 @@ node "$repo/experiments/wp00/prepare-artifacts.mjs" "$tarballs" "$packages"
   WP01_SOURCE_REVISION="$source_revision" WP01_PACKAGE_MANIFEST="$plugin_manifest" \
     npm run verify 2>&1 | tee "$plugin_log"
 )
-plugin_artifact=$plugin/paperclip-plugin-m365-0.1.0.tgz
+artifact_filename=$(node -p 'require(process.argv[1]).filename' "$plugin_manifest")
+plugin_artifact=$plugin/$artifact_filename
 [ -f "$plugin_artifact" ] || fail "verified plugin artifact is missing"
 node "$repo/scripts/package-integrity.mjs" verify \
   "$plugin_artifact" "$plugin_manifest" "$source_revision" install
@@ -71,7 +72,7 @@ npm install --prefix "$plugin_install" --ignore-scripts --cache "$plugin_cache" 
 test -f "$plugin_install/node_modules/paperclip-plugin-m365/dist/manifest.js"
 test -f "$plugin_install/node_modules/paperclip-plugin-m365/dist/worker.js"
 test -f "$plugin_install/node_modules/paperclip-plugin-m365/dist/ui/index.js"
-cp "$plugin_artifact" "$plugin_artifact_dir/paperclip-plugin-m365-0.1.0.tgz"
+cp "$plugin_artifact" "$plugin_artifact_dir/$artifact_filename"
 chmod 0555 "$readonly_empty"
 
 printf '%s\n' "{\"probe\":\"wp01-ci-setup\",\"status\":\"pass\",\"sourceRevision\":\"$source_revision\",\"pnpmStore\":\"fresh\",\"npmCache\":\"fresh\",\"pluginInstall\":\"digest-verified-packed-artifact\"}"

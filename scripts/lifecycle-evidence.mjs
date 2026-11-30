@@ -1,7 +1,10 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const { version } = packageMetadata;
 
 const expectedStates = [
   "absent",
@@ -77,7 +80,7 @@ export function assertLifecycleEvidence(lifecycleText, phaseText, expectedRevisi
   }
 
   assert.equal(result.sourceRevision, expectedRevision, "lifecycle revision mismatch");
-  assert.equal(result.packageVersion, "0.1.0", "package version mismatch");
+  assert.equal(result.packageVersion, version, "package version mismatch");
   assert.deepEqual(result.packageSha256VerifiedAt, ["install", "restore"], "digest phases mismatch");
   assert.deepEqual(result.states, expectedStates, "lifecycle state sequence mismatch");
   assert.equal(result.readOnlySmoke, "scaffold-status", "read-only smoke mismatch");

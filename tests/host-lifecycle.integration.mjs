@@ -1,9 +1,12 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createLifecycleEvidenceWriter } from "../scripts/lifecycle-evidence-writer.mjs";
 import { verifyArtifactFile } from "../scripts/package-integrity.mjs";
 import { createLifecycleWatchdog } from "../scripts/lifecycle-watchdog.mjs";
+
+const { version } = packageMetadata;
 
 const paperclipSource = process.env.PAPERCLIP_SOURCE;
 const packageRoot = process.env.PAPERCLIP_PACKAGE_ROOT;
@@ -112,7 +115,7 @@ try {
   const installed = await registry.getByKey("srahmel.m365");
   assert(installed, "plugin was not registered");
   assert.equal(installed.status, "installed");
-  assert.equal(installed.version, "0.1.0");
+  assert.equal(installed.version, version);
 
   const ready = await lifecycle.load(installed.id);
   assert.equal(ready.status, "ready");
@@ -126,7 +129,7 @@ try {
   await worker.definition.setup(harness.ctx);
   assert.deepEqual(await harness.getData("scaffold-status"), {
     status: "ready",
-    version: "0.1.0",
+    version: version,
     microsoftIntegration: "governed-operations",
   });
 

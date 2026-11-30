@@ -16,7 +16,7 @@ describe("package identity CI maintenance", () => {
       `actions/download-artifact@${DOWNLOAD_ARTIFACT_SHA}`,
     ]);
     expect(workflow).toContain("Compare SHA-256 and normalized content lists");
-    expect(workflow).toContain("cmp \"${RUNNER_TEMP}/linux/paperclip-plugin-m365-0.1.0.tgz\"");
+    expect(workflow).toContain("cmp \"${RUNNER_TEMP}/linux/$filename\"");
     expect(workflow).toContain("Upload the single hash-bound acceptance artifact");
   });
 });

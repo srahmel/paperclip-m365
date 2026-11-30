@@ -28,6 +28,13 @@ translations and Unicode test fixtures may use other languages.
 
 ## Build and verification
 
+Every push to `main` must increase the plugin's stable version. Before committing
+the changes for that push, run `npm version patch --no-git-tag-version` and commit
+both `package.json` and `package-lock.json`. Use a minor or major bump when the
+change warrants it. The Paperclip manifest and package artifact use the same
+version automatically. CI checks pull requests against their base and `main`
+pushes against the previous remote tip before producing an acceptance artifact.
+
 The supported runtime is Node.js `24.22.1` with npm `11.19.1`. Dependencies are
 restored from `package-lock.json` with lifecycle scripts disabled.
 

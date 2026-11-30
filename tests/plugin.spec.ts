@@ -1,3 +1,4 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import { describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import { ConnectionManager, ConnectionAccessError, MicrosoftAuthError, type ConnectionRecord, type ConnectionStore, type EncryptedCache } from "../src/auth/connection-manager.js";
@@ -8,6 +9,8 @@ import plugin from "../src/worker.js";
 import { TelemetryService } from "../src/telemetry/telemetry-service.js";
 import { SqlConnectionStore } from "../src/auth/sql-connection-store.js";
 import { MsalDeviceCodeProvider } from "../src/auth/msal-provider.js";
+
+const { version } = packageMetadata;
 
 describe("M365 plugin scaffold", () => {
   it("restricts the account matrix to authorized humans and host company, projecting no secrets", async () => {
@@ -157,7 +160,7 @@ describe("M365 plugin scaffold", () => {
     expect(manifest).toMatchObject({
       id: "srahmel.m365",
       apiVersion: 1,
-      version: "0.1.0",
+      version: version,
       entrypoints: {
         worker: "./dist/worker.js",
         ui: "./dist/ui",
@@ -198,7 +201,7 @@ describe("M365 plugin scaffold", () => {
 
     await expect(harness.getData("scaffold-status")).resolves.toEqual({
       status: "ready",
-      version: "0.1.0",
+      version: version,
       microsoftIntegration: "governed-operations",
     });
     await expect(plugin.definition.onHealth?.()).resolves.toEqual({

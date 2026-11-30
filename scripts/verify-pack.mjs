@@ -1,9 +1,12 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { access, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createArtifactManifest, resolveSourceRevision } from "./package-integrity.mjs";
+
+const { version } = packageMetadata;
 
 const projectRoot = resolve(import.meta.dirname, "..");
 const npmCli = process.env.npm_execpath;
@@ -70,6 +73,7 @@ for (const entrypoint of ["dist/manifest.js", "dist/worker.js", "dist/ui/index.j
 const manifestModule = await import(pathToFileURL(resolve(projectRoot, "dist/manifest.js")));
 const workerModule = await import(pathToFileURL(resolve(projectRoot, "dist/worker.js")));
 const uiModule = await import(pathToFileURL(resolve(projectRoot, "dist/ui/index.js")));
+assert.equal(manifestModule.default.version, version, "packed manifest version must match package.json");
 assert.equal(manifestModule.default.id, "srahmel.m365", "packed manifest entrypoint has the wrong plugin ID");
 assert(workerModule.default?.definition, "packed worker entrypoint has no plugin definition");
 assert.equal(typeof uiModule.SettingsPage, "function", "packed UI entrypoint has no SettingsPage export");

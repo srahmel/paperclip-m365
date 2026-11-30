@@ -1,3 +1,4 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,8 @@ import {
   assertLifecycleEvidence,
   verifyLifecycleEvidenceFiles,
 } from "../scripts/lifecycle-evidence.mjs";
+
+const { version } = packageMetadata;
 
 const revision = "a".repeat(40);
 const phases = [
@@ -31,7 +34,7 @@ phases.push({
 });
 const result = {
   check: "isolated-host-lifecycle",
-  packageVersion: "0.1.0",
+  packageVersion: version,
   sourceRevision: revision,
   packageSha256VerifiedAt: ["install", "restore"],
   states: ["absent", "installed", "ready", "disabled", "ready", "disabled", "uninstalled", "installed", "ready"],

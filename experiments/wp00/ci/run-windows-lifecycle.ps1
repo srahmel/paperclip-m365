@@ -28,7 +28,8 @@ $store = Join-Path $Work 'pnpm-store'
 $npmCache = Join-Path $Work 'npm-cache'
 $pluginInstall = Join-Path $Work 'plugin-installed'
 $artifactDir = Join-Path $Work 'plugin-artifact'
-$artifact = Join-Path $Repo 'paperclip-plugin-m365-0.1.0.tgz'
+$package = Get-Content -Raw -LiteralPath (Join-Path $Repo 'package.json') | ConvertFrom-Json
+$artifact = Join-Path $Repo "$($package.name)-$($package.version).tgz"
 $manifest = Join-Path $artifactDir 'package-manifest.json'
 $evidence = Join-Path $Work 'evidence'
 

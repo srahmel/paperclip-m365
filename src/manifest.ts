@@ -1,11 +1,14 @@
+import packageMetadata from "../package.json" with { type: "json" };
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { governanceTools } from "./governance/tool-declarations.js";
 import { domainTools } from "./domains/index.js";
 
+const { version } = packageMetadata;
+
 const manifest: PaperclipPluginManifestV1 = {
   id: "srahmel.m365",
   apiVersion: 1,
-  version: "0.1.0",
+  version,
   displayName: "Microsoft 365",
   description: "Paperclip plugin scaffold for Microsoft 365",
   author: "Encurio GmbH",

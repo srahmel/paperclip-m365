@@ -10,7 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Validate publication version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.1
+      - name: Require a newer version for each main push and pull request
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: node scripts/check-version.mjs "$BASE_SHA"
+
   verify:
+    needs: version
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -54,7 +70,7 @@ jobs:
         with:
           name: paperclip-plugin-m365-${{ matrix.platform }}-${{ github.sha }}
           path: |
-            paperclip-plugin-m365-0.1.0.tgz
+            paperclip-plugin-m365-*.tgz
             wp01-package-manifest.json
           if-no-files-found: error
           retention-days: 14
@@ -99,8 +115,9 @@ jobs:
             "${RUNNER_TEMP}/wp01-acceptance-manifest.json"
           digest=$(node -p "require(process.argv[1]).acceptanceArtifact.sha256" "${RUNNER_TEMP}/wp01-acceptance-manifest.json")
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          cmp "${RUNNER_TEMP}/linux/paperclip-plugin-m365-0.1.0.tgz" \
-            "${RUNNER_TEMP}/windows/paperclip-plugin-m365-0.1.0.tgz"
+          filename=$(node -p "require(process.argv[1]).acceptanceArtifact.filename" "${RUNNER_TEMP}/wp01-acceptance-manifest.json")
+          cmp "${RUNNER_TEMP}/linux/$filename" "${RUNNER_TEMP}/windows/$filename"
+          printf 'filename=%s\n' "$filename" >> "$GITHUB_OUTPUT"
 
       - name: Publish acceptance evidence
         shell: bash
@@ -112,7 +129,7 @@ jobs:
         with:
           name: paperclip-plugin-m365-acceptance-${{ github.sha }}-${{ steps.compare.outputs.digest }}
           path: |
-            ${{ runner.temp }}/linux/paperclip-plugin-m365-0.1.0.tgz
+            ${{ runner.temp }}/linux/${{ steps.compare.outputs.filename }}
             ${{ runner.temp }}/wp01-acceptance-manifest.json
           if-no-files-found: error
           retention-days: 14

@@ -15,8 +15,9 @@ source=/source
 tarballs=/tarballs
 packages=/packages/node_modules
 plugin_install=/plugin-installed
-plugin_artifact=/plugin-artifact/paperclip-plugin-m365-0.1.0.tgz
 plugin_manifest=/plugin-artifact/package-manifest.json
+artifact_filename=$(node -p 'require(process.argv[1]).filename' "$plugin_manifest")
+plugin_artifact=/plugin-artifact/$artifact_filename
 scratch=/scratch
 
 for mount in "$repo" "$source" "$tarballs" "$packages" "$plugin_install" /plugin-artifact; do
