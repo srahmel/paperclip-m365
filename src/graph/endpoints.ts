@@ -4,7 +4,7 @@ import { FILE_LIMIT, GraphError, JSON_LIMIT, type GraphRequest } from "./types.j
 const id = "[^/?:#]+";
 const routes: Record<OperationType, [GraphRequest["method"], RegExp, string]> = {
   "mail-list-folders": ["GET", new RegExp(`^/me/mailFolders(?:/${id})?$`), "Mail.Read"],
-  "mail-list-messages": ["GET", new RegExp(`^/me/mailFolders/${id}/messages$`), "Mail.Read"],
+  "mail-list-messages": ["GET", new RegExp(`^/me(?:/mailFolders/${id})?/messages$`), "Mail.Read"],
   "mail-get-message": ["GET", new RegExp(`^/me/messages/${id}$`), "Mail.Read"],
   "mail-list-attachments": ["GET", new RegExp(`^/me/messages/${id}/attachments(?:/${id})?$`), "Mail.Read"],
   "mail-download-attachment": ["GET", new RegExp(`^/me/messages/${id}/attachments/${id}/\\$value$`), "Mail.Read"],

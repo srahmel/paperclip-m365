@@ -1,5 +1,5 @@
 import { changeAccountAccess, type AccountAccess } from "./account-access.js";
-import { operationTypes, type PermissionRule } from "./types.js";
+import { COMPANY_MAIL_READ, operationTypes, type PermissionRule } from "./types.js";
 import type { PluginContext, PluginPerformActionContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { GovernanceService, governanceFailureSignal, type GovernanceObserver, type GovernanceExecutor } from "./governance-service.js";
 import { SqlGovernanceStore } from "./sql-governance-store.js";
@@ -70,6 +70,7 @@ export function registerGovernance(input: {
       !Array.isArray(params.approverUserIds) || params.approverUserIds.length > 100) throw new GovernanceError("policy_invalid");
     for (const binding of params.bindings) {
       if (typeof binding !== "object" || !binding) throw new GovernanceError("policy_invalid");
+      if (binding.agentId === COMPANY_MAIL_READ) continue;
       const agent = await ctx.agents.get(uuid(binding.agentId), human.companyId);
       if (!agent || agent.companyId !== human.companyId || agent.status === "terminated" || agent.status === "pending_approval") throw new GovernanceError("agent_unavailable");
     }
@@ -189,7 +190,7 @@ export function registerGovernance(input: {
           return { data: await service.status({ identity, operationId: uuid(params.operationId) }) };
         }
         const policy = await service.getPolicy(identity.companyId, uuid(params.connectionId));
-        if (!policy.bindings.some((binding) => binding.agentId === identity.agentId && binding.rules.length > 0)) throw new GovernanceError("permission_denied");
+        if (!policy.bindings.some((binding) => (binding.agentId === identity.agentId || binding.agentId === COMPANY_MAIL_READ) && binding.rules.length > 0)) throw new GovernanceError("permission_denied");
         return { data: { connectionId: policy.connectionId, status: policy.status } };
         });
       } catch (error) {

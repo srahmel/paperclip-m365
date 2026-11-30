@@ -5,7 +5,8 @@ import manifest from "../src/manifest.js";
 import { createMailModule } from "../src/domains/mail/index.js";
 import { DomainRuntime } from "../src/domains/runtime.js";
 import { GovernanceService } from "../src/governance/governance-service.js";
-import type { ConnectionPolicy, GovernanceStore, OperationRecord } from "../src/governance/types.js";
+import { companyMailReadBinding, type ConnectionPolicy, type GovernanceStore, type OperationRecord } from "../src/governance/types.js";
+import { authorizePolicy, validatePolicy } from "../src/governance/policy.js";
 import type { ConnectionManager } from "../src/auth/connection-manager.js";
 import type { HttpRequest } from "../src/graph/types.js";
 
@@ -94,6 +95,30 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     await expect(f.harness.executeTool("mail-get-message", { ...input, messageId: "message" }, identity)).resolves.toEqual({ error: "operation_forbidden" });
     expect(f.token).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled();
+  });
+  it("keeps mailbox search off for folder-only agents and enables it for future agents on a shared mailbox", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:inbox"] });
+    const query = { connectionId, fromAddress: "o'neil@example.test", subjectContains: "Tenant's notice", pageSize: 2 };
+    await expect(f.harness.executeTool("mail-list-messages", query, identity)).resolves.toEqual({ error: "operation_forbidden" });
+    expect(f.send).not.toHaveBeenCalled();
+
+    f.policy.bindings.push(companyMailReadBinding());
+    const newAgent = { ...identity, agentId: "66666666-6666-4666-8666-666666666666" };
+    const match = { id: "message", parentFolderId: "deleted-folder", changeKey: "version-1", isDraft: false, subject: "Tenant's notice" };
+    f.send.mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ value: [match] })) });
+    await expect(f.harness.executeTool("mail-list-messages", query, newAgent)).resolves.toMatchObject({ data: { items: [{ id: "message", parentFolderId: "deleted-folder" }], complete: true } });
+    const url = new URL(f.send.mock.calls[0]![0].url);
+    expect(url.pathname).toBe("/v1.0/me/messages");
+    expect(url.searchParams.get("$filter")).toBe("from/emailAddress/address eq 'o''neil@example.test' and contains(subject,'Tenant''s notice')");
+    expect(() => authorizePolicy(f.policy, newAgent, "mail-get-message", "mail-folder:deleted-folder")).not.toThrow();
+    expect(() => authorizePolicy(f.policy, newAgent, "mail-send", "mailbox:self")).toThrow("operation_forbidden");
+    expect(() => authorizePolicy(f.policy, newAgent, "drive-list-children", "drive:item")).toThrow("operation_forbidden");
+    expect(() => authorizePolicy(f.policy, { ...newAgent, companyId: "foreign" }, "mail-list-messages", "mailbox:self")).toThrow("connection_unavailable");
+    expect(() => validatePolicy([companyMailReadBinding()], ["approver"], false)).toThrow("policy_invalid");
+    const invalidDefault = companyMailReadBinding();
+    invalidDefault.rules.push({ operationType: "mail-send", resources: ["*"] });
+    expect(() => validatePolicy([invalidDefault], ["approver"], true)).toThrow("policy_invalid");
   });
   it("draft preparation only reads Drafts through a fixed immutable-ID header and requires explicit read grant", async () => {
     const f = fixture();

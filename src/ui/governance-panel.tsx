@@ -1,7 +1,7 @@
 import { permissionLabel } from "./permission-labels.js";
 import { useEffect, useRef, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
-import { operationTypes, type ConnectionPolicy } from "../governance/types.js";
+import { companyMailReadBinding, COMPANY_MAIL_READ, operationTypes, type ConnectionPolicy } from "../governance/types.js";
 import { buildPolicy, GovernanceRequests, lines, policyRows, PreviewExpiry, previewIsCurrent, type OperationPreview, type PolicyRow, type PublicOperation } from "./governance-model.js";
 
 import type { AccessMatrix } from "../auth/access-matrix.js";
@@ -12,7 +12,8 @@ const copy = {
   en: {
     title: "Permissions and approvals", policy: "Connection permissions", load: "Load permissions", save: "Save permissions", add: "Add permission", remove: "Remove permission",
     agent: "Agent", type: "Operation", resources: "Allowed resource IDs (one per line)", approvers: "Approver user IDs (one per line)",
-    wildcard: "* grants this operation across the entire account. Use specific resource IDs whenever possible.", acknowledge: "I authorize the listed operations for the entire account where * is entered.",
+    wildcard: "* grants this operation across the entire account. Use specific resource IDs whenever possible.", acknowledge: "I authorize the displayed account-wide permissions.",
+    companyMailRead: "Allow all current and future agents to read and search this mailbox. Enable this only for a business-only mailbox.",
     error: "The action could not be completed. Reload the current state before trying again.", saved: "Permissions saved.", revision: "Revision", emptyPolicy: "No agent permissions. Agents cannot use this connection.",
     requests: "Operation requests", refresh: "Refresh requests", bounded: "Shows up to 100 recent requests for this company, filtered to this connection.", empty: "No requests shown for this connection.",
     preview: "Review exact operation", approve: "Approve this exact operation", reject: "Reject this exact operation", close: "Close preview", expires: "Expires", state: "Status", decision: "Decision by", decided: "Decision time",
@@ -22,7 +23,8 @@ const copy = {
   de: {
     title: "Berechtigungen und Freigaben", policy: "Verbindungsberechtigungen", load: "Berechtigungen laden", save: "Berechtigungen speichern", add: "Berechtigung hinzufügen", remove: "Berechtigung entfernen",
     agent: "Agent", type: "Aktion", resources: "Erlaubte Ressourcen-IDs (eine pro Zeile)", approvers: "Benutzer-IDs der Freigebenden (eine pro Zeile)",
-    wildcard: "* erlaubt diese Aktion für das gesamte Konto. Verwende möglichst konkrete Ressourcen-IDs.", acknowledge: "Ich erlaube die aufgeführten Aktionen mit * für das gesamte Konto.",
+    wildcard: "* erlaubt diese Aktion für das gesamte Konto. Verwende möglichst konkrete Ressourcen-IDs.", acknowledge: "Ich bestätige die angezeigten kontoweiten Rechte.",
+    companyMailRead: "Alle bestehenden und neuen Agenten dürfen dieses Postfach lesen und durchsuchen. Nur für reine Geschäftspostfächer aktivieren.",
     error: "Die Aktion konnte nicht abgeschlossen werden. Lade den aktuellen Stand vor einem erneuten Versuch.", saved: "Berechtigungen gespeichert.", revision: "Revision", emptyPolicy: "Keine Agentenberechtigungen. Agenten können diese Verbindung nicht verwenden.",
     requests: "Aktionsanfragen", refresh: "Anfragen aktualisieren", bounded: "Zeigt bis zu 100 aktuelle Anfragen des Unternehmens, gefiltert auf diese Verbindung.", empty: "Keine Anfragen für diese Verbindung angezeigt.",
     preview: "Konkrete Aktion prüfen", approve: "Genau diese Aktion freigeben", reject: "Genau diese Aktion ablehnen", close: "Vorschau schließen", expires: "Gültig bis", state: "Status", decision: "Entschieden von", decided: "Entscheidungszeit",
@@ -51,6 +53,7 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
   const [previewExpiry] = useState(() => new PreviewExpiry());
   const [policy, updatePolicy] = useState<ConnectionPolicy | null>(null);
   const [rows, setRows] = useState<PolicyRow[]>([]);
+  const [companyMailRead, setCompanyMailRead] = useState(false);
   const [approvers, setApprovers] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [operations, setOperations] = useState<PublicOperation[] | null>(null);
@@ -69,7 +72,10 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
 
   function acceptPolicy(next: ConnectionPolicy) {
     if (next.companyId !== companyId || next.connectionId !== connectionId) throw new Error("scope_mismatch");
-    updatePolicy(next); setRows(policyRows(next)); setApprovers(next.approverUserIds.join("\n")); setAcknowledged(false);
+    updatePolicy(next);
+    setRows(policyRows(next).filter(row => row.agentId !== COMPANY_MAIL_READ));
+    setCompanyMailRead(next.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ));
+    setApprovers(next.approverUserIds.join("\n")); setAcknowledged(false);
   }
 
   function run<T>(action: () => Promise<T>, accept: (value: T) => void) {
@@ -86,7 +92,8 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
     setRows((current) => current.map((row, position) => position === index ? { ...row, ...patch } : row));
     setAcknowledged(false); setNotice("");
   }
-  const wholeAccount = rows.some((row) => lines(row.resources).includes("*"));
+  const changedCompanyMailRead = companyMailRead !== policy?.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ);
+  const wholeAccount = (companyMailRead && changedCompanyMailRead) || rows.some((row) => lines(row.resources).includes("*"));
   const incomplete = rows.some((row) => !row.agentId.trim() || lines(row.resources).length === 0);
 
   return <section aria-label={t.title} style={{ display: "grid", gap: "0.75rem", borderTop: "1px solid currentColor", paddingTop: "1rem" }}>
@@ -102,7 +109,11 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
       }, ({ next, directory }) => { setAgents(directory.agents); acceptPolicy(next); })}>{t.load}</button>
       {!policy ? <p>{t.loadingPolicy}</p> : <>
         <p>{t.revision}: {policy.revision}</p>
-        {rows.length === 0 ? <p>{t.emptyPolicy}</p> : null}
+        {policy.shareable ? <label><input type="checkbox" checked={companyMailRead} onChange={event => {
+          setCompanyMailRead(event.target.checked);
+          setAcknowledged(false);
+        }} />{t.companyMailRead}</label> : null}
+        {rows.length === 0 && !companyMailRead ? <p>{t.emptyPolicy}</p> : null}
         {rows.map((row, index) => <fieldset key={index} style={{ display: "grid", gap: "0.5rem" }}>
           <legend>{index + 1}</legend>
           <label>{t.agent}<select value={row.agentId} onChange={(event) => changeRow(index, { agentId: event.target.value })}>
@@ -120,7 +131,11 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
         <details><summary>{locale.startsWith("de") ? "Erweiterte Freigabe-Konfiguration" : "Advanced approval configuration"}</summary><p>{locale.startsWith("de") ? "Paperclip stellt dem Plugin derzeit keine Namen der freigebenden Benutzer bereit. Bestehende Freigebende bleiben unverändert." : "Paperclip does not currently expose approver names to this plugin. Existing approvers are preserved."}</p><label>{t.approvers}<textarea rows={3} value={approvers} onChange={(event) => { setApprovers(event.target.value); setNotice(""); }} /></label></details>
         <p>{t.wildcard}</p>
         {wholeAccount ? <label><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />{t.acknowledge}</label> : null}
-        <button type="button" disabled={incomplete || (wholeAccount && !acknowledged)} onClick={() => run(async () => await setPolicy({ connectionId, expectedRevision: policy.revision, ...buildPolicy(rows, approvers, acknowledged) }) as ConnectionPolicy, (next) => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{t.save}</button>
+        <button type="button" disabled={incomplete || (wholeAccount && !acknowledged)} onClick={() => run(async () => {
+          const next = buildPolicy(rows, approvers, acknowledged);
+          if (companyMailRead) next.bindings.push(companyMailReadBinding());
+          return await setPolicy({ connectionId, expectedRevision: policy.revision, ...next }) as ConnectionPolicy;
+        }, (next) => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{t.save}</button>
       </>}
     </fieldset>
     </details>

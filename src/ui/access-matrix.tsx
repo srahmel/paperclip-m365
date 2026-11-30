@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
 import type { AccessMatrix } from "../auth/access-matrix.js";
 import { accessLevel, profileRules, type AccountAccess } from "../governance/account-access.js";
+import { COMPANY_MAIL_READ } from "../governance/types.js";
 import { ActionEpoch } from "./authentication-poller.js";
 
 type Selection = { connectionId: string; agentId: string; level: AccountAccess; revision: number; account: string; agent: string };
@@ -94,6 +95,7 @@ export function AccountAccessMatrix({ locale, onSelect }: {
         <thead><tr><th scope="col">Agent</th>{data.connections.map(connection => <th scope="col" key={connection.id}>
           <div>{connection.displayName}</div><div>{connection.username ?? (de ? "Noch nicht angemeldet" : "Not signed in")}</div>
           <p>{connection.status === "connected" ? (de ? "Verbunden" : "Connected") : (de ? "Anmeldung erforderlich" : "Sign-in required")}</p>
+          {connection.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ) ? <p>{de ? "E-Mails für alle Agenten lesbar" : "All agents can read email"}</p> : null}
           {!connection.envelope.length ? <p>{de ? "Kontozugriff muss noch eingerichtet werden." : "Account access setup is still required."}</p> : null}
           {connection.status === "connected" && !connection.envelope.length && !connection.bindings.length ? <button type="button" disabled={busy || !!selection || !!setup} onClick={() => { setSetup(connection); setWorkOnly(false); setSaved(false); }}>{de ? "Kontozugriff einrichten" : "Set up account access"}</button> : null}
           <button type="button" disabled={busy || !!selection || !!setup} onClick={() => onSelect(connection.id)}>{de ? "Konto öffnen" : "Open account"}</button>
@@ -102,6 +104,7 @@ export function AccountAccessMatrix({ locale, onSelect }: {
           {data.connections.map(connection => {
             const rules = connection.bindings.find(binding => binding.agentId === agent.id)?.rules ?? [];
             const level = accessLevel(rules, connection.envelope);
+            const inheritedMailRead = connection.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ);
             const assignedElsewhere = !connection.shareable && connection.bindings.some(binding => binding.agentId !== agent.id && binding.rules.length > 0);
             return <td key={connection.id}><select aria-label={`${agent.name} — ${connection.displayName} (${connection.username ?? "—"})`}
               disabled={busy || !!selection || !!setup} value={level} onChange={event => {
@@ -111,7 +114,7 @@ export function AccountAccessMatrix({ locale, onSelect }: {
               }}>
               {level === "custom" ? <option value="custom" disabled>{labels.custom}</option> : null}
               {(["none", "read", "write"] as const).map(value => <option key={value} value={value}
-                disabled={!available(connection, value) || (value !== "none" && (assignedElsewhere || !["idle", "running", "paused"].includes(agent.status)))}>{labels[value]}</option>)}
+                disabled={!available(connection, value) || (value !== "none" && (assignedElsewhere || !["idle", "running", "paused"].includes(agent.status)))}>{value === "none" && inheritedMailRead ? (de ? "Nur Standard-Lesezugriff auf E-Mails" : "Default email read access only") : labels[value]}</option>)}
             </select>{assignedElsewhere ? <small>{de ? "Dieses Einzelkonto ist einem anderen Agenten zugewiesen." : "This single-agent account is assigned to another agent."}</small> : null}{level === "custom" ? <small>{de ? "Bisherige Einschränkungen bleiben bestehen." : "Existing limits are preserved."}</small> : null}</td>;
           })}</tr>)}</tbody>
       </table>

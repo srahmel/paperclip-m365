@@ -16,6 +16,14 @@ export const readOperationTypes: ReadonlySet<OperationType> = new Set([
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export interface PermissionRule { operationType: OperationType; resources: string[] }
 export interface AgentBinding { agentId: string; rules: PermissionRule[] }
+export const COMPANY_MAIL_READ = "*";
+export function companyMailReadBinding(): AgentBinding {
+  return { agentId: COMPANY_MAIL_READ, rules: [
+    { operationType: "mail-list-folders", resources: ["mailbox:self"] },
+    { operationType: "mail-list-messages", resources: ["*"] },
+    { operationType: "mail-get-message", resources: ["*"] },
+  ] };
+}
 export interface ConnectionPolicy {
   companyId: string; connectionId: string; revision: number; generation: number;
   status: string; shareable: boolean; bindings: AgentBinding[]; approverUserIds: string[];

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { operationTypes, readOperationTypes, resultCodes, resultResourceKinds, resultErrorCodes, GovernanceError, type AgentBinding, type AgentIdentity, type ConnectionPolicy, type Json, type OperationType, type PublicResultSummary, type PrivateOperationResult } from "./types.js";
+import { companyMailReadBinding, COMPANY_MAIL_READ, operationTypes, readOperationTypes, resultCodes, resultResourceKinds, resultErrorCodes, GovernanceError, type AgentBinding, type AgentIdentity, type ConnectionPolicy, type Json, type OperationType, type PublicResultSummary, type PrivateOperationResult } from "./types.js";
 
 export const MAX_SNAPSHOT_BYTES = 6 * 1024 * 1024;
 export const MAX_PRIVATE_RESULT_BYTES = 6 * 1024 * 1024;
@@ -123,7 +123,11 @@ export function validatePolicy(bindings: AgentBinding[], approverUserIds: string
   for (const binding of bindings) {
     if (!binding || typeof binding !== "object" || Array.isArray(binding) ||
       Object.keys(binding).sort().join(",") !== "agentId,rules") throw new GovernanceError("policy_invalid");
-    requireId(binding.agentId);
+    if (binding.agentId === COMPANY_MAIL_READ) {
+      if (!shareable || canonicalJson(binding) !== canonicalJson(companyMailReadBinding())) throw new GovernanceError("policy_invalid");
+    } else {
+      requireId(binding.agentId);
+    }
     if (agents.has(binding.agentId) || !Array.isArray(binding.rules) || binding.rules.length > operationTypes.length) throw new GovernanceError("policy_invalid");
     agents.add(binding.agentId);
     const types = new Set<string>();
@@ -147,6 +151,11 @@ export function authorizePolicy(policy: ConnectionPolicy, identity: AgentIdentit
   if ([policy.tenantId, policy.homeAccountId].some((value) => typeof value !== "string" || value.length < 1 || value.length > 1024 || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value))) throw new GovernanceError("connection_unavailable");
   if (policy.companyId !== identity.companyId || policy.status !== "connected" ||
       !Number.isSafeInteger(policy.revision) || policy.revision < 1 || !Number.isSafeInteger(policy.generation) || policy.generation < 1) throw new GovernanceError("connection_unavailable");
-  const binding = policy.bindings.find((item) => item.agentId === identity.agentId);
-  if (!binding?.rules.some((rule) => (rule.operationType === operationType || (["mail-list-attachments", "mail-download-attachment"].includes(operationType) && rule.operationType === "mail-get-message")) && (rule.resources.includes(resource) || rule.resources.includes("*")))) throw new GovernanceError("operation_forbidden");
+  const hasGrant = policy.bindings.some((binding) =>
+    (binding.agentId === identity.agentId || binding.agentId === COMPANY_MAIL_READ) &&
+    binding.rules.some((rule) => (rule.operationType === operationType ||
+      (["mail-list-attachments", "mail-download-attachment"].includes(operationType) && rule.operationType === "mail-get-message")) &&
+      (rule.resources.includes(resource) || rule.resources.includes("*"))),
+  );
+  if (!hasGrant) throw new GovernanceError("operation_forbidden");
 }

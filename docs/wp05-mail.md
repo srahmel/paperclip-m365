@@ -9,7 +9,7 @@ live mailbox acceptance.
 | Tool | Inputs besides connectionId |
 | --- | --- |
 | mail-list-folders | pageSize, continuation (optional) |
-| mail-list-messages | folderId; optional pageSize, continuation, receivedAfter, receivedBefore, unreadOnly |
+| mail-list-messages | Optional folderId, fromAddress, subjectContains, receivedAfter, receivedBefore, unreadOnly, pageSize, continuation |
 | mail-get-message | folderId, messageId |
 | mail-prepare-create-draft | draftsFolderId, message |
 | mail-prepare-update-draft | folderId, messageId, changes |
@@ -26,6 +26,16 @@ read-status mutation is accepted. Subject is limited to 255 UTF-8 bytes, body to
 64 KiB, recipients to 100 total, attachments to ten and 4 MiB aggregate decoded
 bytes, additionally bounded by the governance snapshot limit. Attachment SHA-256
 values are stored with the actual bytes and revalidated at execution.
+
+For a mailbox-wide search, omit `folderId`. This requires a mailbox-wide
+`mail-list-messages` grant. Use `fromAddress` for an exact sender address and
+`subjectContains` for text within a subject. The result includes the current
+`parentFolderId` to use with `mail-get-message`. Folder-restricted agents can
+use the same filters within their granted folders.
+
+A shared business-only connection can grant default mail reads to all current
+and future company agents under Technical account configuration. The Paperclip
+host must also expose the plugin's mail-read tools to those agents.
 
 Resources are `mail-folder:<exact-case-sensitive-id>` and `mailbox:self`. Listing
 folders and sending require their own mailbox:self policy rules. Folder metadata
