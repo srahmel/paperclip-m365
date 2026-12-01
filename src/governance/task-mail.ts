@@ -2,6 +2,9 @@ import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plu
 import type { DomainRuntime } from "../domains/runtime.js";
 import type { GovernanceService } from "./governance-service.js";
 import { GovernanceError, type MailReceiptStatus, type OperationState } from "./types.js";
+import { editTaskMailAttachments } from "../domains/mail/index.js";
+import { listTaskAttachments, readTaskAttachments } from "../domains/mail/task-attachments.js";
+import { MAX_MAIL_ATTACHMENTS } from "../domains/mail/attachment-limits.js";
 
 const finishedStates = "('succeeded', 'unknown', 'failed', 'rejected', 'expired')";
 const receiptWindowMs = 60 * 60_000;
@@ -32,6 +35,11 @@ export function registerTaskMail(input: {
     return issue;
   }
 
+  async function assertIssue(companyId: string, issueId: string, agentId: string, projectId: string | null) {
+    const issue = await getIssue(companyId, issueId);
+    if (issue.assigneeAgentId !== agentId || issue.projectId !== projectId || ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_invalidated");
+  }
+
   const register: typeof input.registerAction = (name, handler) => input.registerAction(name, (params, context) => input.track(() => handler(params, context)));
   register("task-mail-list", async (params, context) => {
     const { companyId } = await input.authorizeHuman(context);
@@ -45,11 +53,32 @@ export function registerTaskMail(input: {
   register("task-mail-preview", async (params, context) => {
     const human = await input.authorizeHuman(context);
     const issueId = uuid(params.issueId);
-    const issue = await getIssue(human.companyId, issueId);
     const preview = await input.governance.preview({ ...human, operationId: uuid(params.operationId), issueId });
-    if (preview.snapshot.agentId !== issue.assigneeAgentId || preview.snapshot.projectId !== issue.projectId ||
-        ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_invalidated");
+    await assertIssue(human.companyId, issueId, preview.snapshot.agentId, preview.snapshot.projectId);
     return preview;
+  });
+  register("task-mail-attachment-options", async (params, context) => {
+    const human = await input.authorizeHuman(context);
+    const issueId = uuid(params.issueId);
+    const preview = await input.governance.preview({ ...human, operationId: uuid(params.operationId), issueId });
+    if (preview.operation.state !== "pending") throw new GovernanceError("operation_state_invalid");
+    await assertIssue(human.companyId, issueId, preview.snapshot.agentId, preview.snapshot.projectId);
+    const files = await listTaskAttachments(ctx, human.companyId, issueId);
+    return { companyId: human.companyId, issueId, files: files.map(file => ({ id: file.id, name: file.originalFilename || "attachment", byteSize: file.byteSize })) };
+  });
+  register("task-mail-edit-attachments", async (params, context) => {
+    const human = await input.authorizeHuman(context);
+    const issueId = uuid(params.issueId);
+    const operationId = uuid(params.operationId);
+    const { snapshotHash, files, remove } = params;
+    if (typeof snapshotHash !== "string" || !/^[a-f0-9]{64}$/.test(snapshotHash) || !Array.isArray(files) || files.length > MAX_MAIL_ATTACHMENTS) {
+      throw new GovernanceError("input_invalid");
+    }
+    return input.governance.editPendingTaskMail({ ...human, issueId, operationId, snapshotHash }, async snapshot => {
+      await assertIssue(human.companyId, issueId, snapshot.agentId, snapshot.projectId);
+      const selected = await readTaskAttachments(ctx, human.companyId, issueId, params.issueAttachmentIds);
+      return editTaskMailAttachments(snapshot.payload, [...files, ...selected], remove);
+    });
   });
   register("task-mail-send", async (params, context) => {
     const { companyId, userId } = await input.authorizeHuman(context);
@@ -57,10 +86,8 @@ export function registerTaskMail(input: {
     const operationId = uuid(params.operationId);
     const { snapshotHash } = params;
     if (typeof snapshotHash !== "string" || !/^[0-9a-f]{64}$/.test(snapshotHash)) throw new GovernanceError("decision_invalid");
-    return input.governance.execute({ companyId, operationId, taskApproval: { issueId, userId, snapshotHash, assertIssue: async (agentId, projectId) => {
-      const issue = await getIssue(companyId, issueId);
-      if (issue.assigneeAgentId !== agentId || issue.projectId !== projectId || ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_invalidated");
-    } } });
+    return input.governance.execute({ companyId, operationId, taskApproval: { issueId, userId, snapshotHash,
+      assertIssue: (agentId, projectId) => assertIssue(companyId, issueId, agentId, projectId) } });
   });
   register("task-mail-reject", async (params, context) => {
     const human = await input.authorizeHuman(context);

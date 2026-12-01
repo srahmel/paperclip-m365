@@ -184,6 +184,7 @@ describe("M365 plugin scaffold", () => {
       "issues.read",
       "issues.orchestration.read",
       "issues.wakeup",
+      "issue.attachments.read",
       "issues.create",
       "issues.update",
       "projects.read",

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import type { Agent, Issue } from "@paperclipai/shared";
+import type { Agent, Issue, IssueAttachment } from "@paperclipai/shared";
+import { createHash } from "node:crypto";
 import manifest from "../src/manifest.js";
 import { createMailModule, taskMailHeader } from "../src/domains/mail/index.js";
 import { DomainRuntime } from "../src/domains/runtime.js";
@@ -35,6 +36,14 @@ function fixture() {
     getPolicy: async (company, connection) => company === companyId && connection === connectionId ? structuredClone(policy) : null,
     setPolicy: async () => false,
     insertOperation: async (record) => { records.set(record.id, structuredClone(record)); return true; },
+    replacePendingTaskMail: async input => {
+      const record = records.get(input.operationId);
+      if (!record || record.companyId !== input.companyId || record.issueId !== input.issueId || record.state !== "pending" || record.snapshotHash !== input.expectedHash) return false;
+      record.snapshotHash = input.snapshotHash;
+      record.envelope = input.envelope;
+      record.mailIntentHash = input.mailIntentHash;
+      return true;
+    },
     findOperation: async (company, id) => records.get(id)?.companyId === company ? structuredClone(records.get(id)!) : null,
     listOperations: async () => [],
     decide: async (input) => { const record = records.get(input.operationId); if (!record || record.state !== "pending") return false; record.state = input.approve ? "approved" : "rejected"; record.decisionUserId = input.userId; record.decidedAt = new Date().toISOString(); return true; },
@@ -77,6 +86,12 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const orchestration = vi.spyOn(ctx.issues.summaries, "getOrchestration");
     const history = { issueId, companyId, runs: [{ id: identity.runId, issueId, agentId, status: "running" }] } as Awaited<ReturnType<typeof ctx.issues.summaries.getOrchestration>>;
     orchestration.mockResolvedValueOnce({ ...history, runs: [] }).mockResolvedValue(history);
+    const file = Buffer.from("synthetic task attachment");
+    const issueAttachmentId = "77777777-7777-4777-8777-777777777777";
+    const sha256 = createHash("sha256").update(file).digest("hex");
+    const fileMeta = { id: issueAttachmentId, companyId, issueId, originalFilename: "task-file.txt", contentType: "text/plain", byteSize: file.length, sha256 };
+    vi.spyOn(ctx.issues, "listAttachments").mockResolvedValue([fileMeta as IssueAttachment]);
+    const download = vi.spyOn(ctx.issues, "getAttachmentContent").mockResolvedValue({ ...fileMeta, attachmentId: issueAttachmentId, contentBase64: file.toString("base64") });
     const sentAt = new Date().toISOString();
     let receiptId = "other-operation";
     let postCount = 0;
@@ -87,6 +102,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
         expect(url.pathname).toBe("/v1.0/me/sendMail");
         expect(JSON.parse(Buffer.from(request.body!).toString())).toMatchObject({ saveToSentItems: true, message: {
           subject: message.subject, body: { content: message.bodyText }, internetMessageHeaders: [{ name: taskMailHeader, value: operation.id }],
+          attachments: [{ name: "local.txt", contentBytes: "YQ==" }, { name: "task-file.txt", contentBytes: file.toString("base64") }],
         } });
         return { status: 202, headers: {}, body: new Uint8Array() };
       }
@@ -95,9 +111,14 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(data)) };
     });
     expect(await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity)).toEqual({ error: "operation_forbidden" });
-    const prepared = await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity);
+    const rejectedFile = await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message, issueAttachmentIds: [identity.runId] }, identity);
+    expect(rejectedFile.error).toBeDefined();
+    expect(download).not.toHaveBeenCalled();
+    const prepared = await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message, issueAttachmentIds: [issueAttachmentId] }, identity);
     const operation = prepared.data as unknown as OperationRecord;
     expect(operation).toMatchObject({ issueId, state: "pending" });
+    expect(prepared.data).not.toHaveProperty("payload");
+    expect(download).toHaveBeenCalledWith(issueAttachmentId, companyId, { maxBytes: file.length });
     expect(postCount).toBe(0);
 
     registerTaskMail({ ctx, governance: f.service, runtime: f.runtime, registerAction: ctx.actions.register,
@@ -107,9 +128,19 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       }, track: work => work() });
     const human = { companyId, actor: { type: "user" as const, userId: "approver" } };
     const target = { issueId, operationId: operation.id, snapshotHash: operation.snapshotHash };
+    await expect(f.harness.performAction("task-mail-attachment-options", target, human)).resolves.toEqual({
+      companyId, issueId, files: [{ id: issueAttachmentId, name: "task-file.txt", byteSize: file.length }],
+    });
+    const updated = await f.harness.performAction<{ snapshotHash: string }>("task-mail-edit-attachments", {
+      ...target, files: [{ name: "local.txt", contentType: "text/plain", contentBase64: "YQ==" }], issueAttachmentIds: [issueAttachmentId], remove: [0, 1],
+    }, human);
+    expect(updated.snapshotHash).not.toBe(target.snapshotHash);
+    expect(postCount).toBe(0);
+    await expect(f.harness.performAction("task-mail-send", target, human)).rejects.toThrow("snapshot_mismatch");
     await expect(f.harness.performAction("task-mail-send", { ...target, snapshotHash: "a".repeat(64) }, human)).rejects.toThrow("snapshot_mismatch");
     expect(postCount).toBe(0);
-    const attempts = await Promise.allSettled([f.harness.performAction("task-mail-send", target, human), f.harness.performAction("task-mail-send", target, human)]);
+    const reviewed = { ...target, snapshotHash: updated.snapshotHash };
+    const attempts = await Promise.allSettled([f.harness.performAction("task-mail-send", reviewed, human), f.harness.performAction("task-mail-send", reviewed, human)]);
     expect(attempts.filter(attempt => attempt.status === "fulfilled")).toHaveLength(1);
     expect(postCount).toBe(1);
 

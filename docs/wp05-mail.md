@@ -14,7 +14,7 @@ live mailbox acceptance.
 | mail-prepare-create-draft | draftsFolderId, message |
 | mail-prepare-update-draft | folderId, messageId, changes |
 | mail-prepare-reply-draft | sourceFolderId, messageId, draftsFolderId, bodyText |
-| mail-prepare-send | message, issueId for task approval |
+| mail-prepare-send | message, issueId for task approval, optional issueAttachmentIds |
 | mail-prepare-delete | folderId, messageId |
 
 All objects use closed schemas and runtime validation. `message` contains subject,
@@ -81,6 +81,16 @@ the exact message for review. **Send reviewed email now** binds the human's
 decision to that snapshot and reserves the operation in the same database
 statement. Concurrent clicks or retries can dispatch at most one send.
 
+In the review, **Edit attachments** supports files from the operator's device
+and named files already attached to the task. The operator can remove existing
+mail attachments and apply the selection before sending. Applying changes
+rebuilds the encrypted preview with the replacement attachment hashes and
+leaves the request pending. The old preview's hash cannot authorize the edited
+message. The plugin limit is 10 attachments and 4 MiB of file bytes in total.
+Agents can supply `issueAttachmentIds` for specific files requested by the user.
+The worker checks that each file belongs to the current task and verifies its
+size and SHA-256 before use. The tool result contains operation metadata.
+
 Task mail uses a random operation UUID in the `x-paperclip-m365-operation-id`
 message header. The receipt job reads only the authorized account's Sent Items
 and matches this header exactly. It records the sent timestamp in the task and
@@ -93,7 +103,8 @@ delivery is a separate Exchange outcome.
 
 The task workflow requires existing send and Sent Items read grants for that
 agent and account, and the host capabilities `issues.orchestration.read` and
-`issues.wakeup`. Requests without an issue UUID keep their settings-page workflow.
+`issues.wakeup`. Task file selection requires `issue.attachments.read`.
+Requests without an issue UUID keep their settings-page workflow.
 
 There is exactly one mutation request per domain execution. Preflight errors are
 definite failures; transport-declared uncertain mutation results and malformed

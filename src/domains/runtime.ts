@@ -9,7 +9,8 @@ import { agentIdentity } from "../governance/runtime.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import type { ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
-import { findTaskMailReceipt, resolveSentItems } from "./mail/index.js";
+import { appendMailAttachments, findTaskMailReceipt, resolveSentItems } from "./mail/index.js";
+import { readTaskAttachments } from "./mail/task-attachments.js";
 
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
   resource: string; assertCurrent: () => Promise<void>; snapshot?: Readonly<OperationSnapshot> };
@@ -264,6 +265,7 @@ export class DomainRuntime {
           if (tool.name.includes("-prepare-")) {
             let issueId: string | undefined;
             let changeParams = params;
+            if (tool.name === "mail-prepare-send" && params.issueAttachmentIds !== undefined && params.issueId === undefined) throw new GovernanceError("input_invalid");
             if (tool.name === "mail-prepare-send" && params.issueId !== undefined) {
               if (typeof params.issueId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(params.issueId)) throw new GovernanceError("input_invalid");
               issueId = params.issueId.toLowerCase();
@@ -273,8 +275,10 @@ export class DomainRuntime {
               const history = await this.input.ctx.issues.summaries.getOrchestration({ issueId, companyId: identity.companyId });
               if (history.companyId !== identity.companyId || history.issueId !== issueId ||
                 !history.runs.some(run => run.id === identity.runId && run.issueId === issueId && run.agentId === identity.agentId && run.status === "running")) throw new GovernanceError("operation_forbidden");
-              const { issueId: _issueId, ...mail } = params;
-              changeParams = mail;
+              const { issueId: _issueId, issueAttachmentIds, ...mail } = params;
+              if (issueAttachmentIds !== undefined) authorizePolicy(policy, identity, "mail-send", "mailbox:self");
+              const files = await readTaskAttachments(this.input.ctx, identity.companyId, issueId, issueAttachmentIds);
+              changeParams = files.length ? { ...mail, message: appendMailAttachments(mail.message, files) } : mail;
             }
             const prepared = await module.prepare(tool.name, changeParams, context);
             if (issueId) await this.#receiptFolder(context, identity, policy);

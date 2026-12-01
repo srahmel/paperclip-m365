@@ -4,6 +4,7 @@ import type { MailReceiptStatus, OperationState } from "../governance/types.js";
 import { PreviewExpiry, previewIsCurrent, type OperationPreview } from "./governance-model.js";
 import { buildOperationPreview, type PreviewModel } from "./operation-preview-model.js";
 import { OperationPreviewContent } from "./operation-preview.js";
+import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./task-mail-attachments.js";
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
@@ -37,10 +38,12 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
   const getPreview = usePluginAction("task-mail-preview");
   const send = usePluginAction("task-mail-send");
   const reject = usePluginAction("task-mail-reject");
+  const editAttachments = usePluginAction("task-mail-edit-attachments");
   const [rows, setRows] = useState<TaskMailRequest[]>([]);
   const [review, setReview] = useState<{ preview: OperationPreview; model: PreviewModel } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [attachmentEdit, setAttachmentEdit] = useState(emptyAttachmentEdit);
   const busyRef = useRef(false);
   const generation = useRef(0);
 
@@ -87,7 +90,7 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
   }
 
   const decision = (approve: boolean) => run(async () => {
-    if (!review?.model.approvable || !previewIsCurrent(review.preview)) throw new Error("preview_expired");
+    if (!review?.model.approvable || !previewIsCurrent(review.preview) || (approve && attachmentsChanged)) throw new Error("preview_expired");
     const current = generation.current;
     const operationId = review.preview.operation.id;
     setReview(null);
@@ -98,6 +101,20 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
     if (generation.current === current) setRows(items => items.map(item => item.id === operationId ? { ...item, state: outcome.state } : item));
   });
 
+  const attachmentsChanged = Boolean(attachmentEdit.picked.length || attachmentEdit.issueAttachmentIds.length || attachmentEdit.remove.length);
+  const attachedFiles = (review?.preview.snapshot.payload as { message?: { attachments?: { name: string; contentBytes: string }[] } } | undefined)?.message?.attachments ?? [];
+
+  async function acceptPreview(value: unknown, operationId: string) {
+    const current = generation.current;
+    const preview = value as OperationPreview;
+    if (preview.snapshot.companyId !== companyId || preview.snapshot.issueId !== issueId || preview.operation.id !== operationId || !previewIsCurrent(preview)) throw new Error("scope_mismatch");
+    const model = await buildOperationPreview(preview);
+    if (generation.current === current && previewIsCurrent(preview)) {
+      setAttachmentEdit(emptyAttachmentEdit);
+      setReview({ preview, model });
+    }
+  }
+
   if (!rows.length && !error) return null;
   return <section aria-label={t.title}>
     <h3>{t.title}</h3>
@@ -107,17 +124,21 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
       {item.state === "pending" && <>
         <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
-          const current = generation.current;
-          const preview = await getPreview({ issueId, operationId: item.id }) as OperationPreview;
-          if (preview.snapshot.companyId !== companyId || preview.snapshot.issueId !== issueId || preview.operation.id !== item.id || !previewIsCurrent(preview)) throw new Error("scope_mismatch");
-          const model = await buildOperationPreview(preview);
-          if (generation.current === current && previewIsCurrent(preview)) setReview({ preview, model });
+          await acceptPreview(await getPreview({ issueId, operationId: item.id }), item.id);
         })}>{t.review}</button>
       </>}
     </article>)}
     {review && <section aria-label={t.review}>
       <OperationPreviewContent model={review.model} locale={locale} />
-      <button type="button" disabled={busy || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
+      <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
+        attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
+        edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
+          const operationId = review.preview.operation.id;
+          const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
+          await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
+            issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId);
+        })} />
+      <button type="button" disabled={busy || attachmentsChanged || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
       <button type="button" disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
       <button type="button" onClick={() => setReview(null)}>{t.close}</button>
     </section>}

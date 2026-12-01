@@ -90,6 +90,16 @@ export class SqlGovernanceStore implements GovernanceStore {
     const rows = await this.#query(`SELECT * FROM ${this.#operations} WHERE company_id=$1 AND id=$2`, [companyId,operationId]);
     return rows[0] ? materialize(rows[0]) : null;
   }
+
+  async replacePendingTaskMail(input: Parameters<NonNullable<GovernanceStore["replacePendingTaskMail"]>>[0]): Promise<boolean> {
+    return await this.#execute(`UPDATE ${this.#operations} AS operation SET snapshot_hash=$6,snapshot_envelope=$7::text::jsonb,mail_intent_hash=$8,
+      audit=audit || jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$9::text))
+      WHERE company_id=$1 AND id=$2 AND issue_id=$3 AND operation_type='mail-send' AND snapshot_hash=$5
+        AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL AND snapshot_envelope IS NOT NULL
+        AND ${this.#authority("AND authority.policy_approver_user_ids ? $4::text")}`,
+    [input.companyId,input.operationId,input.issueId,input.userId,input.expectedHash,input.snapshotHash,
+      JSON.stringify(input.envelope),input.mailIntentHash,input.correlationId]) === 1;
+  }
   async listOperations(companyId: string, limit: number): Promise<OperationRecord[]> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new GovernanceError("operation_limit_invalid");
     return (await this.#query(`SELECT id,company_id,connection_id,agent_id,run_id,project_id,

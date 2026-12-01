@@ -69,6 +69,8 @@ export interface GovernanceStore {
   getPolicy(companyId: string, connectionId: string): Promise<ConnectionPolicy | null>;
   setPolicy(input: { companyId: string; connectionId: string; expectedRevision: number; bindings: AgentBinding[]; approverUserIds: string[]; actorId: string }): Promise<boolean>;
   insertOperation(record: OperationRecord): Promise<boolean>;
+  replacePendingTaskMail?(input: { companyId: string; operationId: string; issueId: string; userId: string; expectedHash: string;
+    snapshotHash: string; envelope: EncryptedCache; mailIntentHash: string; correlationId: string }): Promise<boolean>;
   findOperation(companyId: string, operationId: string): Promise<OperationRecord | null>;
   listOperations(companyId: string, limit: number): Promise<OperationRecord[]>;
   decide(input: { companyId: string; operationId: string; snapshotHash: string; userId: string; approve: boolean; correlationId: string }): Promise<boolean>;

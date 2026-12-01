@@ -127,6 +127,30 @@ export class GovernanceService {
     return { operation: publicOperation(record), snapshot, snapshotHash: record.snapshotHash };
   }
 
+  async editPendingTaskMail(input: { companyId: string; operationId: string; issueId: string; userId: string; snapshotHash: string },
+    edit: (snapshot: Readonly<OperationSnapshot>) => Promise<Json>) {
+    requireId(input.userId); requireId(input.issueId);
+    const record = await this.#find(input.companyId, input.operationId);
+    if (record.issueId !== input.issueId || record.operationType !== "mail-send") throw new GovernanceError("operation_not_found");
+    if (record.state !== "pending") throw new GovernanceError("operation_state_invalid");
+    if (record.snapshotHash !== input.snapshotHash) throw new GovernanceError("snapshot_mismatch");
+    await this.#currentPolicy(record, input.userId);
+    const previous = await this.#snapshot(record);
+    const payload = await edit(previous);
+    const snapshot = immutableJson({ ...previous, payload });
+    const canonical = canonicalJson(snapshot);
+    const key = await this.#key(input.companyId);
+    let envelope;
+    try { envelope = encryptCache(canonical, key, input.companyId, `operation:${record.id}`); }
+    catch { throw new GovernanceError("key_unavailable"); }
+    await this.#currentPolicy(record, input.userId);
+    if (!await this.#storage(() => this.#store.replacePendingTaskMail?.({ ...input, expectedHash: input.snapshotHash,
+      snapshotHash: hash(canonical), envelope, mailIntentHash: hash(canonicalJson({ connectionId: record.connectionId, payload })), correlationId: this.#newId() }) ?? Promise.resolve(false))) {
+      throw new GovernanceError("operation_invalidated");
+    }
+    return this.preview(input);
+  }
+
   async decide(input: { companyId: string; operationId: string; userId: string; snapshotHash: string; approve: boolean; issueId?: string }): Promise<PublicOperation> {
     requireId(input.userId);
     if (typeof input.approve !== "boolean") throw new GovernanceError("decision_invalid");

@@ -125,15 +125,23 @@ test("task mail reserves pending operations with an atomic human decision and re
   assert.equal(await store.insertOperation({ ...operation, id: randomUUID() }), false);
   assert.equal(await store.reserve(reservation(operation)), false);
   const scope = { issueId: operation.issueId, userId };
+  const editedHash = "c".repeat(64);
+  const edit = { ...scope, companyId, operationId: operation.id, expectedHash: operation.snapshotHash, snapshotHash: editedHash,
+    envelope, mailIntentHash: "d".repeat(64), correlationId: randomUUID() };
+  assert.equal(await store.replacePendingTaskMail({ ...edit, userId: "unauthorized" }), false);
+  assert.equal(await store.replacePendingTaskMail(edit), true);
+  assert.equal(await store.replacePendingTaskMail(edit), false);
+  assert.equal(await store.reserve({ ...reservation(operation), taskApproval: scope }), false);
   assert.equal(await store.reserve({ ...reservation(operation), taskApproval: { ...scope, userId: "unauthorized" } }), false);
   assert.equal(await store.reserve({ ...reservation(operation), taskApproval: { ...scope, issueId: randomUUID() } }), false);
-  const competing = await Promise.all([store.reserve({ ...reservation(operation), taskApproval: scope }), store.reserve({ ...reservation(operation), taskApproval: scope })]);
+  const updated = { ...operation, snapshotHash: editedHash };
+  const competing = await Promise.all([store.reserve({ ...reservation(updated), taskApproval: scope }), store.reserve({ ...reservation(updated), taskApproval: scope })]);
   assert.equal(competing.filter(Boolean).length, 1);
   const loaded = await store.findOperation(companyId, operation.id);
   assert.equal(loaded?.issueId, operation.issueId);
   assert.equal(loaded?.state, "executing");
   assert.equal(loaded?.decisionUserId, userId);
-  assert.deepEqual(loaded?.audit.map(event => event.state), ["pending", "approved", "executing"]);
+  assert.deepEqual(loaded?.audit.map(event => event.state), ["pending", "pending", "approved", "executing"]);
   assert.equal(await store.finish({ ...reservation(operation), executorNonce: loaded!.executorNonce!, state: "succeeded", result: null }), true);
 });
 

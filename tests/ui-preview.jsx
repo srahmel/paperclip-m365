@@ -14,7 +14,8 @@ function App() {
   const [companyId, setCompany] = useState(companyA), [denied, setDenied] = useState(false), [state, setState] = useState("pending"), [executions, setExecutions] = useState(0);
   const [revision, setRevision] = useState(1), [saved, setSaved] = useState(null);
   const [taskState, setTaskState] = useState("pending"), [receipt, setReceipt] = useState(null);
-  const expiresAt = new Date(Date.now() + 900000).toISOString();
+  const [taskAttachments, setTaskAttachments] = useState(null);
+  const [expiresAt] = useState(() => new Date(Date.now() + 900000).toISOString());
   const operation = { id: "33333333-3333-4333-8333-333333333333", companyId, connectionId, agentId, operationType: "mail-send", resource: "mailbox:self", state,
     expiresAt, decisionUserId: state === "pending" ? null : "synthetic-human", decidedAt: state === "pending" ? null : new Date().toISOString(),
     result: state === "succeeded" ? { schemaVersion: 1, code: "accepted", resourceKind: "mail", errorCode: null } : null };
@@ -26,17 +27,31 @@ function App() {
       toRecipients: [{ emailAddress: { address: "test@example.test" } }], ccRecipients: [], bccRecipients: [{ emailAddress: { address: "bcc@example.test" } }],
       attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: "synthetic.bin", contentType: "application/octet-stream", contentBytes: "AAEC" }] },
       attachmentHashes: ["ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc"] } };
+  async function taskPreview(taskOperation, attachments) {
+    const taskSnapshot = { ...snapshot, issueId, payload: { ...snapshot.payload, message: { ...snapshot.payload.message, attachments },
+      attachmentHashes: await Promise.all(attachments.map(file => hash(Uint8Array.from(atob(file.contentBytes), byte => byte.charCodeAt(0))))) } };
+    return { operation: taskOperation, snapshot: taskSnapshot, snapshotHash: await hash(new TextEncoder().encode(browserCanonicalJson(taskSnapshot))) };
+  }
   async function action(name, parameters) {
     if (denied) throw new Error("synthetic_permission_denied");
     const taskOperation = { ...operation, state: taskState, issueId, receiptStatus: receipt, sentAt: receipt ? new Date().toISOString() : null };
     if (name === "task-mail-list") return companyId === companyA ? [taskOperation] : [];
-    if (name === "task-mail-preview") {
-      const taskSnapshot = { ...snapshot, issueId };
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(browserCanonicalJson(taskSnapshot))))).map(byte => byte.toString(16).padStart(2, "0")).join("");
-      return { operation: taskOperation, snapshot: taskSnapshot, snapshotHash: hash };
+    const currentFiles = taskAttachments ?? snapshot.payload.message.attachments;
+    if (name === "task-mail-preview") return taskPreview(taskOperation, currentFiles);
+    if (name === "task-mail-attachment-options") return { companyId, issueId, files: [{ id: "file-a", name: "Aufgabendatei.txt", byteSize: 1 }] };
+    if (name === "task-mail-edit-attachments") {
+      const currentPreview = await taskPreview(taskOperation, currentFiles);
+      if (currentPreview.snapshotHash !== parameters.snapshotHash) throw new Error("synthetic_snapshot_mismatch");
+      const additions = parameters.files.map(file => ({ name: file.name, contentType: file.contentType, contentBytes: file.contentBase64 }));
+      if (parameters.issueAttachmentIds.includes("file-a")) additions.push({ name: "Aufgabendatei.txt", contentType: "text/plain", contentBytes: "YQ==" });
+      const next = [...currentFiles.filter((_, index) => !parameters.remove.includes(index)), ...additions];
+      setTaskAttachments(next);
+      return taskPreview(taskOperation, next);
     }
     if (name === "task-mail-send" || name === "task-mail-reject") {
       if (taskState !== "pending") throw new Error("synthetic_cas_rejected");
+      const currentPreview = await taskPreview(taskOperation, currentFiles);
+      if (currentPreview.snapshotHash !== parameters.snapshotHash) throw new Error("synthetic_snapshot_mismatch");
       const next = name === "task-mail-send" ? "succeeded" : "rejected";
       setTaskState(next);
       if (next === "succeeded") setExecutions(value => value + 1);
@@ -60,5 +75,8 @@ function App() {
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
     <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
     <GovernancePanel key={companyId} companyId={companyId} connectionId={connectionId} locale="de" /></Fixture.Provider>;
+}
+async function hash(bytes) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 createRoot(document.getElementById("root")).render(<App />);
