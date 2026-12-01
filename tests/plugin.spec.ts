@@ -182,6 +182,8 @@ describe("M365 plugin scaffold", () => {
       "jobs.schedule",
       "metrics.write",
       "issues.read",
+      "issues.orchestration.read",
+      "issues.wakeup",
       "issues.create",
       "issues.update",
       "projects.read",
@@ -192,7 +194,7 @@ describe("M365 plugin scaffold", () => {
     expect(new Set(manifest.tools?.map(tool => tool.name)).size).toBe(manifest.tools?.length);
     expect(manifest.tools?.some(tool => /execute|raw-request/.test(tool.name))).toBe(false);
     expect(manifest.apiRoutes).toBeUndefined();
-    expect(manifest.jobs?.map((job) => job.jobKey)).toEqual(["operation-retention", "telemetry-evaluate"]);
+    expect(manifest.jobs?.map((job) => job.jobKey)).toEqual(["operation-retention", "telemetry-evaluate", "task-mail-reconcile"]);
   });
 
   it("exposes content-free connection-management status through the worker seam", async () => {

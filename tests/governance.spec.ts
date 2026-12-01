@@ -301,7 +301,7 @@ describe("GovernanceService", () => {
     await f.approve(prepared.id, prepared.snapshotHash);
     const result = await f.service.execute({ companyId: identity.companyId, operationId: prepared.id });
     expect(result.state).toBe("succeeded");
-    expect(executor).toHaveBeenCalledWith(preview.snapshot, expect.any(Function));
+    expect(executor).toHaveBeenCalledWith(preview.snapshot, expect.any(Function), prepared.id);
     expect(result.audit.map((entry) => entry.state)).toEqual(["pending", "approved", "executing", "succeeded"]);
     await expect(f.service.execute({ companyId: identity.companyId, operationId: prepared.id })).rejects.toThrow("operation_state_invalid");
     expect(executor).toHaveBeenCalledTimes(1);

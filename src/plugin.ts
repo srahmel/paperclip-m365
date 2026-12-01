@@ -17,6 +17,7 @@ import { SqlConnectionStore } from "./auth/sql-connection-store.js";
 import manifest from "./manifest.js";
 import { registerGovernance, type GovernanceFactory } from "./governance/runtime.js";
 import { GovernanceError } from "./governance/types.js";
+import { registerTaskMail } from "./governance/task-mail.js";
 import { registerTelemetry } from "./telemetry/runtime.js";
 import type { SignalEvent } from "./telemetry/types.js";
 import { DomainRuntime } from "./domains/runtime.js";
@@ -106,6 +107,10 @@ export function createM365Plugin(
         },
       });
       domainRuntime.register();
+      registerTaskMail({ ctx, governance, runtime: domainRuntime, registerAction,
+        authorizeHuman: (context) => requireConnectionManager(ctx, context),
+        track: work => authenticationSessions.track(work),
+      });
       registerAction("company-readiness", async (_params, actionContext) => {
         const { companyId } = await requireConnectionManager(ctx, actionContext);
         return companyReadiness(ctx, companyId);

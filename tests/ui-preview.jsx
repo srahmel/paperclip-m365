@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { GovernancePanel } from "../src/ui/governance-panel.js";
+import { TaskMailPanel } from "../src/ui/task-mail-panel.js";
 import { Fixture } from "./ui-preview-sdk.jsx";
 import { browserCanonicalJson } from "../src/ui/operation-preview-model.js";
 
@@ -8,9 +9,11 @@ const companyA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const companyB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const connectionId = "22222222-2222-4222-8222-222222222222";
 const agentId = "11111111-1111-4111-8111-111111111111";
+const issueId = "44444444-4444-4444-8444-444444444444";
 function App() {
   const [companyId, setCompany] = useState(companyA), [denied, setDenied] = useState(false), [state, setState] = useState("pending"), [executions, setExecutions] = useState(0);
   const [revision, setRevision] = useState(1), [saved, setSaved] = useState(null);
+  const [taskState, setTaskState] = useState("pending"), [receipt, setReceipt] = useState(null);
   const expiresAt = new Date(Date.now() + 900000).toISOString();
   const operation = { id: "33333333-3333-4333-8333-333333333333", companyId, connectionId, agentId, operationType: "mail-send", resource: "mailbox:self", state,
     expiresAt, decisionUserId: state === "pending" ? null : "synthetic-human", decidedAt: state === "pending" ? null : new Date().toISOString(),
@@ -25,6 +28,20 @@ function App() {
       attachmentHashes: ["ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc"] } };
   async function action(name, parameters) {
     if (denied) throw new Error("synthetic_permission_denied");
+    const taskOperation = { ...operation, state: taskState, issueId, receiptStatus: receipt, sentAt: receipt ? new Date().toISOString() : null };
+    if (name === "task-mail-list") return companyId === companyA ? [taskOperation] : [];
+    if (name === "task-mail-preview") {
+      const taskSnapshot = { ...snapshot, issueId };
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(browserCanonicalJson(taskSnapshot))))).map(byte => byte.toString(16).padStart(2, "0")).join("");
+      return { operation: taskOperation, snapshot: taskSnapshot, snapshotHash: hash };
+    }
+    if (name === "task-mail-send" || name === "task-mail-reject") {
+      if (taskState !== "pending") throw new Error("synthetic_cas_rejected");
+      const next = name === "task-mail-send" ? "succeeded" : "rejected";
+      setTaskState(next);
+      if (next === "succeeded") setExecutions(value => value + 1);
+      return { ...taskOperation, state: next };
+    }
     if (name === "policy-get") return policy;
     if (name === "policy-set") { setSaved(parameters); setRevision(revision + 1); return { ...policy, ...parameters, revision: revision + 1 }; }
     if (name === "operation-list") return companyId === companyA ? [operation] : [];
@@ -40,6 +57,8 @@ function App() {
   return <Fixture.Provider value={{ action }}><h1>M365 – synthetische Browserprüfung</h1><p>Simulierte Actions, keine Verbindung zu Microsoft oder Paperclip. Kein Versand.</p>
     <nav aria-label="Testszenario"><button onClick={() => setCompany(companyId === companyA ? companyB : companyA)}>Unternehmen wechseln</button><button onClick={() => setDenied(!denied)}>Zugriff {denied ? "erlauben" : "verweigern"}</button><button onClick={() => setState("unknown")}>Unbekannten Ausgang simulieren</button></nav>
     <p role="status">Unternehmen {companyId === companyA ? "A" : "B"}; simulierte Ausführungen: {executions}; Zugriff: {denied ? "verweigert" : "erlaubt"}</p>
+    <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
+    <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
     <GovernancePanel key={companyId} companyId={companyId} connectionId={connectionId} locale="de" /></Fixture.Provider>;
 }
 createRoot(document.getElementById("root")).render(<App />);

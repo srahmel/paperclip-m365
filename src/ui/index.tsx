@@ -12,6 +12,7 @@ import { settingsStyles } from "./settings-styles.js";
 import { AppSetup } from "./app-setup.js";
 import { connectionErrorText } from "./connection-status.js";
 import { AccountAccessMatrix } from "./access-matrix.js";
+export { TaskMailPanel } from "./task-mail-panel.js";
 
 type ScaffoldStatus = {
   status: "ready";

@@ -9,6 +9,7 @@ import { agentIdentity } from "../governance/runtime.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import type { ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
+import { findTaskMailReceipt, resolveSentItems } from "./mail/index.js";
 
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
   resource: string; assertCurrent: () => Promise<void>; snapshot?: Readonly<OperationSnapshot> };
@@ -188,7 +189,7 @@ export class DomainRuntime {
       assertCurrent: () => this.#check({ ...base, resource: base.snapshot?.resource ?? "internal" }) };
   }
 
-  readonly execute: GovernanceExecutor = async (snapshot, assertCurrent) => {
+  readonly execute: GovernanceExecutor = async (snapshot, assertCurrent, operationId) => {
     try { return await this.#run(snapshot.companyId, async () => {
     const module = this.input.modules.find(m => m.tools.some(t => t.name.startsWith(snapshot.operationType.split("-")[0] + "-")));
     if (!module) throw new GovernanceError("executor_unavailable");
@@ -197,7 +198,11 @@ export class DomainRuntime {
     await assertCurrent();
     this.#guard();
     const context = this.#context({ identity: snapshot, connectionId: snapshot.connectionId, policy, snapshot, assertCurrent });
-    return await module.execute(snapshot, context);
+    if (snapshot.issueId) {
+      try { await this.#receiptFolder(context, snapshot, policy); }
+      catch { return { state: "failed", result: { schemaVersion: 1, code: "failed", resourceKind: "mail", errorCode: "validation_failed" } }; }
+    }
+    return await module.execute(snapshot, context, operationId);
     }); } catch (error) {
       // Capacity, shutdown and timed-out preflight can positively establish that
       // no mutation transport was entered. Preserve that proof for governance.
@@ -207,6 +212,22 @@ export class DomainRuntime {
       throw error;
     }
   };
+
+  async #receiptFolder(context: DomainContext, identity: AgentIdentity, policy: ConnectionPolicy) {
+    const folder = await resolveSentItems(context);
+    authorizePolicy(policy, identity, "mail-list-messages", `mail-folder:${folder}`);
+    return folder;
+  }
+
+  async findMailReceipt(input: AgentIdentity & { connectionId: string; connectionGeneration: number; tenantId: string; homeAccountId: string; operationId: string; reservedAt: string }): Promise<string | null> {
+    return this.#run(input.companyId, async () => {
+      const policy = await this.input.service().getPolicy(input.companyId, input.connectionId);
+      if (policy.generation !== input.connectionGeneration || policy.tenantId !== input.tenantId || policy.homeAccountId !== input.homeAccountId) throw new GovernanceError("operation_invalidated");
+      const context = this.#context({ identity: input, connectionId: input.connectionId, policy, assertCurrent: async () => {} });
+      const folder = await this.#receiptFolder(context, input, policy);
+      return findTaskMailReceipt(context, folder, input.operationId, input.reservedAt);
+    });
+  }
 
   register() {
     for (const module of this.input.modules) for (const tool of module.tools) {
@@ -241,11 +262,27 @@ export class DomainRuntime {
             return { data: { attachment: result.attachment } };
           }
           if (tool.name.includes("-prepare-")) {
-            const prepared = await module.prepare(tool.name, params, context);
+            let issueId: string | undefined;
+            let changeParams = params;
+            if (tool.name === "mail-prepare-send" && params.issueId !== undefined) {
+              if (typeof params.issueId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(params.issueId)) throw new GovernanceError("input_invalid");
+              issueId = params.issueId.toLowerCase();
+              const issue = await this.input.ctx.issues.get(issueId, identity.companyId);
+              if (!issue || issue.companyId !== identity.companyId || issue.projectId !== identity.projectId || issue.assigneeAgentId !== identity.agentId ||
+                ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_forbidden");
+              const history = await this.input.ctx.issues.summaries.getOrchestration({ issueId, companyId: identity.companyId });
+              if (history.companyId !== identity.companyId || history.issueId !== issueId ||
+                !history.runs.some(run => run.id === identity.runId && run.issueId === issueId && run.agentId === identity.agentId && run.status === "running")) throw new GovernanceError("operation_forbidden");
+              const { issueId: _issueId, ...mail } = params;
+              changeParams = mail;
+            }
+            const prepared = await module.prepare(tool.name, changeParams, context);
+            if (issueId) await this.#receiptFolder(context, identity, policy);
             await context.assertCurrent();
-            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared,
+            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, ...(issueId ? { issueId } : {}),
               expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } });
             if (prepared.operationType === "mail-send") {
+              if (issueId) return { data: operation, content: `Mail prepared in this task's Microsoft 365 section. Request ${operation.id} expires at ${operation.expiresAt}. The operator can review and send it there. The plugin checks Sent Items and resumes the task with the result.` };
               const content = `Mail prepared, awaiting approval in plugin settings. Expires at ${operation.expiresAt}. ` +
                 `Operator review path: Settings → Plugins → Microsoft 365 → Open account → Action approvals and account setup → Refresh requests. ` +
                 `Request ${operation.id}: Review exact operation → Approve this exact operation → Execute approved operation now.`;

@@ -25,6 +25,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     "metrics.write",
     "issues.read",
+    "issues.orchestration.read",
+    "issues.wakeup",
     "issues.create",
     "issues.update",
     "projects.read",
@@ -34,7 +36,8 @@ const manifest: PaperclipPluginManifestV1 = {
   tools: [...governanceTools, ...domainTools],
   jobs: [{ jobKey: "operation-retention", displayName: "M365 operation retention",
     description: "Clear expired encrypted requests and quarantine stale execution reservations without retrying them.", schedule: "*/5 * * * *" },
-    { jobKey: "telemetry-evaluate", displayName: "M365 operational monitoring", description: "Evaluate content-free operational signals and the durable alarm outbox.", schedule: "* * * * *" }],
+    { jobKey: "telemetry-evaluate", displayName: "M365 operational monitoring", description: "Evaluate content-free operational signals and the durable alarm outbox.", schedule: "* * * * *" },
+    { jobKey: "task-mail-reconcile", displayName: "M365 task mail receipts", description: "Check Sent Items for approved task mail and resume the requesting task after the result is recorded.", schedule: "* * * * *" }],
   entrypoints: {
     worker: "./dist/worker.js",
     ui: "./dist/ui",
@@ -45,6 +48,13 @@ const manifest: PaperclipPluginManifestV1 = {
   },
   ui: {
     slots: [
+      {
+        type: "taskDetailView",
+        id: "task-mail",
+        displayName: "Microsoft 365",
+        entityTypes: ["issue"],
+        exportName: "TaskMailPanel",
+      },
       {
         type: "settingsPage",
         id: "settings",

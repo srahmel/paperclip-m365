@@ -14,7 +14,7 @@ live mailbox acceptance.
 | mail-prepare-create-draft | draftsFolderId, message |
 | mail-prepare-update-draft | folderId, messageId, changes |
 | mail-prepare-reply-draft | sourceFolderId, messageId, draftsFolderId, bodyText |
-| mail-prepare-send | message |
+| mail-prepare-send | message, issueId for task approval |
 | mail-prepare-delete | folderId, messageId |
 
 All objects use closed schemas and runtime validation. `message` contains subject,
@@ -71,6 +71,29 @@ to public `accepted`, with no message ID or delivery claim. Reply uses createRep
 with a message body, not both comment and body, and freezes/rechecks replyTo
 recipients (falling back to from). Create/update results expose an ID only through
 the encrypted private result path; public summaries contain fixed codes only.
+
+## Task approval and Sent Items evidence
+
+For a Paperclip task, call `mail-prepare-send` with the current issue UUID. The
+plugin verifies the issue, company, project, assignee and active run before it
+creates an encrypted request. The **Microsoft 365** section of that task shows
+the exact message for review. **Send reviewed email now** binds the human's
+decision to that snapshot and reserves the operation in the same database
+statement. Concurrent clicks or retries can dispatch at most one send.
+
+Task mail uses a random operation UUID in the `x-paperclip-m365-operation-id`
+message header. The receipt job reads only the authorized account's Sent Items
+and matches this header exactly. It records the sent timestamp in the task and
+requests an idempotent wakeup for the assigned agent. The `operation-get-status`
+tool exposes `mailReceiptStatus` and `mailSentAt` when available. Mail accepted
+by Graph or with uncertain transport is eligible for read-only reconciliation for
+up to one hour. An unconfirmed result stays visible in the task and never replays
+the send. Sent Items evidence records transmission from the mailbox. Recipient
+delivery is a separate Exchange outcome.
+
+The task workflow requires existing send and Sent Items read grants for that
+agent and account, and the host capabilities `issues.orchestration.read` and
+`issues.wakeup`. Requests without an issue UUID keep their settings-page workflow.
 
 There is exactly one mutation request per domain execution. Preflight errors are
 definite failures; transport-declared uncertain mutation results and malformed

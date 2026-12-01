@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import type { Agent } from "@paperclipai/shared";
+import type { Agent, Issue } from "@paperclipai/shared";
 import manifest from "../src/manifest.js";
-import { createMailModule } from "../src/domains/mail/index.js";
+import { createMailModule, taskMailHeader } from "../src/domains/mail/index.js";
 import { DomainRuntime } from "../src/domains/runtime.js";
 import { GovernanceService } from "../src/governance/governance-service.js";
+import { registerTaskMail } from "../src/governance/task-mail.js";
 import { companyMailReadBinding, type ConnectionPolicy, type GovernanceStore, type OperationRecord } from "../src/governance/types.js";
 import { authorizePolicy, validatePolicy } from "../src/governance/policy.js";
 import type { ConnectionManager } from "../src/auth/connection-manager.js";
@@ -14,6 +15,7 @@ const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const agentId = "11111111-1111-4111-8111-111111111111";
 const connectionId = "22222222-2222-4222-8222-222222222222";
 const identity = { companyId, agentId, runId: "44444444-4444-4444-8444-444444444444", projectId: "55555555-5555-4555-8555-555555555555" };
+const issueId = "66666666-6666-4666-8666-666666666666";
 const runtimes: DomainRuntime[] = [];
 afterEach(() => { runtimes.splice(0).forEach((runtime) => runtime.dispose()); vi.useRealTimers(); });
 const message = { subject: "Synthetic frozen subject", bodyText: "Synthetic frozen body", to: ["to@example.test"], cc: ["cc@example.test"], bcc: ["bcc@example.test"], attachments: [{ name: "synthetic.bin", contentType: "application/octet-stream", contentBase64: "AAEC" }] };
@@ -36,7 +38,12 @@ function fixture() {
     findOperation: async (company, id) => records.get(id)?.companyId === company ? structuredClone(records.get(id)!) : null,
     listOperations: async () => [],
     decide: async (input) => { const record = records.get(input.operationId); if (!record || record.state !== "pending") return false; record.state = input.approve ? "approved" : "rejected"; record.decisionUserId = input.userId; record.decidedAt = new Date().toISOString(); return true; },
-    reserve: async (input) => { const record = records.get(input.operationId); if (!record || record.state !== "approved") return false; record.state = "executing"; record.executorNonce = input.executorNonce; record.reservedAt = new Date().toISOString(); return true; },
+    reserve: async (input) => {
+      const record = records.get(input.operationId);
+      if (!record || record.issueId !== input.taskApproval?.issueId || record.state !== (input.taskApproval ? "pending" : "approved")) return false;
+      if (input.taskApproval) record.decisionUserId = input.taskApproval.userId;
+      record.state = "executing"; record.executorNonce = input.executorNonce; record.reservedAt = new Date().toISOString(); return true;
+    },
     finish: async (input) => { const record = records.get(input.operationId); if (!record || record.state !== "executing" || record.executorNonce !== input.executorNonce) return false; record.state = input.state; record.result = input.result; record.privateResultEnvelope = input.privateResultEnvelope ?? null; record.privateResultExpiresAt = input.privateResultExpiresAt ?? null; record.completedAt = new Date().toISOString(); return true; },
     invalidate: async () => false, recoverUncertain: async () => 0, purgeExpired: async () => 0,
   };
@@ -50,7 +57,7 @@ function fixture() {
   const observe = vi.fn(async () => undefined);
   let runtime!: DomainRuntime;
   const service = new GovernanceService({ store, resolveKey: async () => ({ value: Buffer.alloc(32, 7).toString("base64"), version: "synthetic" }), authorizeAgent: async () => true, authorizeApprover: async () => true,
-    executor: (snapshot, current) => runtime.execute(snapshot, current) });
+    executor: (snapshot, current, operationId) => runtime.execute(snapshot, current, operationId) });
   runtime = new DomainRuntime({ ctx: harness.ctx, service: () => service, modules: [createMailModule()], manager: async () => ({ acquireAccessToken: token }) as unknown as ConnectionManager, track: (work) => work(), http: { send }, observe });
   runtimes.push(runtime); runtime.register();
   const prepare = async () => {
@@ -62,6 +69,68 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
+  it("binds a task approval to the current run, sends once, and wakes the task only after recording the exact Sent Items match", async () => {
+    const f = fixture();
+    const { ctx } = f.harness;
+    f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:sent"] });
+    vi.spyOn(ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue);
+    const orchestration = vi.spyOn(ctx.issues.summaries, "getOrchestration");
+    const history = { issueId, companyId, runs: [{ id: identity.runId, issueId, agentId, status: "running" }] } as Awaited<ReturnType<typeof ctx.issues.summaries.getOrchestration>>;
+    orchestration.mockResolvedValueOnce({ ...history, runs: [] }).mockResolvedValue(history);
+    const sentAt = new Date().toISOString();
+    let receiptId = "other-operation";
+    let postCount = 0;
+    f.send.mockImplementation(async request => {
+      const url = new URL(request.url);
+      if (request.method === "POST") {
+        postCount++;
+        expect(url.pathname).toBe("/v1.0/me/sendMail");
+        expect(JSON.parse(Buffer.from(request.body!).toString())).toMatchObject({ saveToSentItems: true, message: {
+          subject: message.subject, body: { content: message.bodyText }, internetMessageHeaders: [{ name: taskMailHeader, value: operation.id }],
+        } });
+        return { status: 202, headers: {}, body: new Uint8Array() };
+      }
+      const data = url.pathname.endsWith("/messages") ? { value: [{ isDraft: false, sentDateTime: sentAt,
+        internetMessageHeaders: [{ name: taskMailHeader.toUpperCase(), value: receiptId }] }] } : { id: "sent" };
+      return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(data)) };
+    });
+    expect(await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity)).toEqual({ error: "operation_forbidden" });
+    const prepared = await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity);
+    const operation = prepared.data as unknown as OperationRecord;
+    expect(operation).toMatchObject({ issueId, state: "pending" });
+    expect(postCount).toBe(0);
+
+    registerTaskMail({ ctx, governance: f.service, runtime: f.runtime, registerAction: ctx.actions.register,
+      authorizeHuman: async context => {
+        if (context.actor.type !== "user") throw new Error("human_required");
+        return { companyId, userId: "approver" };
+      }, track: work => work() });
+    const human = { companyId, actor: { type: "user" as const, userId: "approver" } };
+    const target = { issueId, operationId: operation.id, snapshotHash: operation.snapshotHash };
+    await expect(f.harness.performAction("task-mail-send", { ...target, snapshotHash: "a".repeat(64) }, human)).rejects.toThrow("snapshot_mismatch");
+    expect(postCount).toBe(0);
+    const attempts = await Promise.allSettled([f.harness.performAction("task-mail-send", target, human), f.harness.performAction("task-mail-send", target, human)]);
+    expect(attempts.filter(attempt => attempt.status === "fulfilled")).toHaveLength(1);
+    expect(postCount).toBe(1);
+
+    const row = { id: operation.id, company_id: companyId, issue_id: issueId, run_id: identity.runId, agent_id: agentId, project_id: identity.projectId,
+      connection_id: connectionId, connection_generation: 1, tenant_id: "tenant", home_account_id: "account", state: "succeeded", reserved_at: sentAt, mail_receipt_status: null };
+    const query = vi.spyOn(ctx.db, "query").mockResolvedValue([row]);
+    const execute = vi.spyOn(ctx.db, "execute").mockResolvedValue({ rowCount: 1 });
+    const wake = vi.spyOn(ctx.issues, "requestWakeup").mockImplementation(async () => {
+      expect(execute.mock.calls.some(([, args]) => args?.[3] === "confirmed" && args?.[4] === sentAt)).toBe(true);
+      return { queued: true, runId: identity.runId };
+    });
+    await f.harness.runJob("task-mail-reconcile");
+    expect(wake).not.toHaveBeenCalled();
+    receiptId = operation.id;
+    await f.harness.runJob("task-mail-reconcile");
+    expect(wake).toHaveBeenCalledWith(issueId, companyId, expect.objectContaining({ idempotencyKey: `m365-mail-receipt:${operation.id}` }));
+    query.mockResolvedValue([]);
+    await f.harness.runJob("task-mail-reconcile");
+    expect(wake).toHaveBeenCalledOnce();
+    expect(postCount).toBe(1);
+  });
   it("reads and governs writes without a project while keeping project result boundaries", async () => {
     const f = fixture();
     const hostContext = { ...identity, projectId: "" };

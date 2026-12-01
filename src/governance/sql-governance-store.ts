@@ -68,9 +68,9 @@ export class SqlGovernanceStore implements GovernanceStore {
     const wildcard = JSON.stringify([{ agentId: record.agentId, rules: [{ operationType: record.operationType, resources: ["*"] }] }]);
     return await this.#execute(`INSERT INTO ${this.#operations} (
       company_id,id,connection_id,agent_id,run_id,project_id,operation_type,resource,policy_revision,
-      connection_generation,snapshot_hash,snapshot_envelope,expires_at,created_at,state,audit,tenant_id,home_account_id,metadata_purge_after)
+      connection_generation,snapshot_hash,snapshot_envelope,expires_at,created_at,state,audit,tenant_id,home_account_id,metadata_purge_after,issue_id,mail_intent_hash)
       SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10,$11,$12::text::jsonb,$13::timestamptz,$14::timestamptz,'pending',
-        jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$2::text)),$17::uuid,$18::text,$19::timestamptz
+        jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$2::text)),$17::uuid,$18::text,$19::timestamptz,$22::uuid,$23::text
       FROM ${this.#connections} AS authority
       WHERE authority.company_id=$1 AND authority.id=$3 AND authority.status='connected'
         AND authority.policy_revision=$9 AND authority.generation=$10
@@ -79,11 +79,11 @@ export class SqlGovernanceStore implements GovernanceStore {
         AND (authority.policy_bindings @> $15::text::jsonb OR authority.policy_bindings @> $16::text::jsonb OR
           ($7::text IN ('mail-list-attachments','mail-download-attachment') AND
             (authority.policy_bindings @> $20::text::jsonb OR authority.policy_bindings @> $21::text::jsonb)))
-      FOR UPDATE OF authority`, [record.companyId,record.id,record.connectionId,record.agentId,record.runId,record.projectId,
+      FOR UPDATE OF authority ON CONFLICT DO NOTHING`, [record.companyId,record.id,record.connectionId,record.agentId,record.runId,record.projectId,
       record.operationType,record.resource,record.policyRevision,record.connectionGeneration,record.snapshotHash,
       JSON.stringify(record.envelope),record.expiresAt,record.createdAt,permission,wildcard,record.tenantId,record.homeAccountId,record.metadataPurgeAfter,
         JSON.stringify([{agentId:record.agentId,rules:[{operationType:"mail-get-message",resources:[record.resource]}]}]),
-        JSON.stringify([{agentId:record.agentId,rules:[{operationType:"mail-get-message",resources:["*"]}]}])]) === 1;
+        JSON.stringify([{agentId:record.agentId,rules:[{operationType:"mail-get-message",resources:["*"]}]}]),record.issueId ?? null,record.mailIntentHash ?? null]) === 1;
   }
 
   async findOperation(companyId: string, operationId: string): Promise<OperationRecord | null> {
@@ -96,7 +96,7 @@ export class SqlGovernanceStore implements GovernanceStore {
       operation_type,resource,policy_revision,connection_generation,tenant_id,home_account_id,
       snapshot_hash,NULL AS snapshot_envelope,expires_at,created_at,state,decision_user_id,decided_at,
       executor_nonce,reserved_at,completed_at,result,audit,NULL AS private_result_envelope,private_result_expires_at,metadata_purge_after,metadata_purged_at
-      FROM ${this.#operations} WHERE company_id=$1 ORDER BY created_at DESC,id LIMIT $2`, [companyId,limit])).map(materialize);
+      FROM ${this.#operations} WHERE company_id=$1 AND issue_id IS NULL ORDER BY created_at DESC,id LIMIT $2`, [companyId,limit])).map(materialize);
   }
 
   async decide(input: Parameters<GovernanceStore["decide"]>[0]): Promise<boolean> {
@@ -110,9 +110,19 @@ export class SqlGovernanceStore implements GovernanceStore {
   }
 
   async reserve(input: Parameters<GovernanceStore["reserve"]>[0]): Promise<boolean> {
+    if (input.taskApproval) {
+      return await this.#execute(`UPDATE ${this.#operations} AS operation SET state='executing',executor_nonce=$4,reserved_at=now(),
+        decision_user_id=$7,decided_at=now(), audit=audit || jsonb_build_array(
+          jsonb_build_object('state','approved','actorId',$7::text,'at',now(),'correlationId',$5::text),
+          jsonb_build_object('state','executing','actorId','executor','at',now(),'correlationId',$5::text))
+        WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND issue_id=$6::uuid AND operation_type='mail-send'
+          AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL AND snapshot_envelope IS NOT NULL
+          AND ${this.#authority("AND authority.policy_approver_user_ids ? $7::text")}`,
+      [input.companyId,input.operationId,input.snapshotHash,input.executorNonce,input.correlationId,input.taskApproval.issueId,input.taskApproval.userId]) === 1;
+    }
     return await this.#execute(`UPDATE ${this.#operations} AS operation SET state='executing',executor_nonce=$4,reserved_at=now(),
       audit=audit || jsonb_build_array(jsonb_build_object('state','executing','actorId','executor','at',now(),'correlationId',$5::text))
-      WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND state='approved' AND expires_at>now() AND metadata_purged_at IS NULL
+      WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND issue_id IS NULL AND state='approved' AND expires_at>now() AND metadata_purged_at IS NULL
         AND snapshot_envelope IS NOT NULL AND decision_user_id IS NOT NULL
         AND ${this.#authority("AND authority.policy_approver_user_ids ? operation.decision_user_id")}`,
     [input.companyId,input.operationId,input.snapshotHash,input.executorNonce,input.correlationId]) === 1;
@@ -144,7 +154,7 @@ export class SqlGovernanceStore implements GovernanceStore {
     const metadataDue = "metadata_purged_at IS NULL AND (CASE WHEN state='pending' THEN expires_at+(metadata_purge_after-created_at) ELSE metadata_purge_after END)<=now() AND (state NOT IN ('pending','approved') OR expires_at<=now())";
     const snapshotDue = "expires_at<=now()";
     const privateDue = "private_result_expires_at<=now()";
-    const redacted = ["connection_id","agent_id","run_id","project_id","tenant_id","home_account_id","resource","policy_revision","connection_generation","decision_user_id"]
+    const redacted = ["connection_id","agent_id","run_id","project_id","issue_id","mail_intent_hash","mail_receipt_status","mail_sent_at","mail_check_after","mail_woken_at","tenant_id","home_account_id","resource","policy_revision","connection_generation","decision_user_id"]
       .map((column)=>`${column}=CASE WHEN ${metadataDue} THEN NULL ELSE ${column} END`).join(",");
     return this.#execute(`UPDATE ${this.#operations} SET
       snapshot_envelope=CASE WHEN ${snapshotDue} OR (${metadataDue}) THEN NULL ELSE snapshot_envelope END,
@@ -176,5 +186,8 @@ function materialize(row: Row): OperationRecord {
     privateResultEnvelope: row.private_result_envelope as OperationRecord["privateResultEnvelope"],privateResultExpiresAt: date(row.private_result_expires_at),
     metadataPurgeAfter: date(row.metadata_purge_after)!,metadataPurgedAt: date(row.metadata_purged_at),
     completedAt: date(row.completed_at),result: row.result as OperationRecord["result"],audit: row.audit as OperationRecord["audit"],
+    ...(typeof row.issue_id === "string" && typeof row.mail_intent_hash === "string" ? { issueId: row.issue_id, mailIntentHash: row.mail_intent_hash } : {}),
+    ...(row.mail_receipt_status ? { mailReceiptStatus: row.mail_receipt_status as OperationRecord["mailReceiptStatus"] } : {}),
+    ...(row.mail_sent_at ? { mailSentAt: date(row.mail_sent_at)! } : {}),
   };
 }

@@ -34,8 +34,10 @@ export interface OperationSnapshot extends AgentIdentity {
   schemaVersion: 1; connectionId: string; operationType: OperationType; resource: string;
   payload: Json; policyRevision: number; connectionGeneration: number; expiresAt: string;
   tenantId: string; homeAccountId: string;
+  issueId?: string;
 }
 export type OperationState = "pending" | "approved" | "rejected" | "expired" | "invalidated" | "executing" | "succeeded" | "failed" | "unknown";
+export type MailReceiptStatus = "confirmed" | "unconfirmed" | "failed";
 export interface AuditEntry { state: OperationState; actorId: string; at: string; correlationId: string }
 export const resultCodes = ["completed", "created", "updated", "deleted", "accepted", "failed", "unknown"] as const;
 export const resultResourceKinds = ["mail", "calendar", "drive", "none"] as const;
@@ -57,6 +59,10 @@ export interface OperationRecord {
   result: PublicResultSummary | null; audit: AuditEntry[];
   privateResultEnvelope: EncryptedCache | null; privateResultExpiresAt: string | null;
   metadataPurgeAfter: string; metadataPurgedAt: string | null;
+  issueId?: string;
+  mailIntentHash?: string;
+  mailReceiptStatus?: MailReceiptStatus;
+  mailSentAt?: string;
 }
 export type FullOperationRecord = OperationRecord & { [K in "connectionId" | "agentId" | "runId" | "resource" | "policyRevision" | "connectionGeneration" | "tenantId" | "homeAccountId"]: NonNullable<OperationRecord[K]> };
 export interface GovernanceStore {
@@ -66,7 +72,8 @@ export interface GovernanceStore {
   findOperation(companyId: string, operationId: string): Promise<OperationRecord | null>;
   listOperations(companyId: string, limit: number): Promise<OperationRecord[]>;
   decide(input: { companyId: string; operationId: string; snapshotHash: string; userId: string; approve: boolean; correlationId: string }): Promise<boolean>;
-  reserve(input: { companyId: string; operationId: string; snapshotHash: string; executorNonce: string; correlationId: string }): Promise<boolean>;
+  reserve(input: { companyId: string; operationId: string; snapshotHash: string; executorNonce: string; correlationId: string;
+    taskApproval?: { issueId: string; userId: string } }): Promise<boolean>;
   finish(input: { companyId: string; operationId: string; executorNonce: string; state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResultEnvelope?: EncryptedCache | null; privateResultExpiresAt?: string | null; correlationId: string }): Promise<boolean>;
   invalidate(input: { companyId: string; operationId: string; userId: string; correlationId: string }): Promise<boolean>;
   recoverUncertain(companyId: string, olderThan: string): Promise<number>;

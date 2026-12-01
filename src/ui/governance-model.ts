@@ -2,7 +2,7 @@ import type { AgentBinding, ConnectionPolicy, OperationRecord, OperationSnapshot
 import { ActionEpoch } from "./authentication-poller.js";
 
 export type PolicyRow = { agentId: string; operationType: OperationType; resources: string };
-export type PublicOperation = Pick<OperationRecord, "id" | "connectionId" | "agentId" | "operationType" | "resource" | "state" | "expiresAt" | "decisionUserId" | "decidedAt">;
+export type PublicOperation = Pick<OperationRecord, "id" | "connectionId" | "agentId" | "operationType" | "resource" | "state" | "expiresAt" | "decisionUserId" | "decidedAt" | "issueId">;
 export type OperationPreview = { operation: PublicOperation; snapshot: OperationSnapshot; snapshotHash: string };
 
 export function previewIsCurrent(preview: OperationPreview, now = Date.now()): boolean {

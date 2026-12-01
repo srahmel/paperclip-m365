@@ -86,6 +86,7 @@ try {
         { migrationKey: "006_telemetry.sql", status: "applied" },
         { migrationKey: "007_projectless_operations.sql", status: "applied" },
         { migrationKey: "008_account_access.sql", status: "applied" },
+        { migrationKey: "009_task_mail_receipts.sql", status: "applied" },
       ],
       `${expectedStatus} changed the migration ledger`,
     );

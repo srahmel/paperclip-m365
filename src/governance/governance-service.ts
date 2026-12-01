@@ -5,7 +5,7 @@ import { ConnectionAccessError, MicrosoftAuthError, decryptCache, encryptCache }
 import { authorizePolicy, canonicalJson, immutableJson, MAX_RESULT_BYTES, MAX_PRIVATE_RESULT_BYTES, publicResult, privateResult, requireId, requireIdentity, requireOperationType, requireResource, validatePolicy } from "./policy.js";
 import { GovernanceError, type AgentBinding, type AgentIdentity, type GovernanceStore, type Json, type KeyResolver, type OperationRecord, type FullOperationRecord, type PublicResultSummary, type PrivateOperationResult, type OperationSnapshot, type OperationType } from "./types.js";
 
-export type GovernanceExecutor = (snapshot: Readonly<OperationSnapshot>, assertCurrent: () => Promise<void>) => Promise<{ state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResult?: PrivateOperationResult | null }>;
+export type GovernanceExecutor = (snapshot: Readonly<OperationSnapshot>, assertCurrent: () => Promise<void>, operationId?: string) => Promise<{ state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResult?: PrivateOperationResult | null }>;
 export type GovernanceObserver = (companyId: string, event: SignalEvent) => Promise<void>;
 /** Fixed codes only: never inspect or forward exception text/provider responses. */
 export function governanceFailureSignal(error: unknown, component: Component): SignalEvent | null {
@@ -18,7 +18,7 @@ export function governanceFailureSignal(error: unknown, component: Component): S
   if (error.code === "token_unavailable") return { kind: "fault", errorClass: "token", component };
   return null;
 }
-export type PublicOperation = Omit<OperationRecord, "envelope" | "tenantId" | "homeAccountId" | "privateResultEnvelope" | "privateResultExpiresAt">;
+export type PublicOperation = Omit<OperationRecord, "envelope" | "tenantId" | "homeAccountId" | "privateResultEnvelope" | "privateResultExpiresAt" | "mailIntentHash">;
 const snapshotKeys = ["schemaVersion", "companyId", "agentId", "runId", "projectId", "connectionId", "operationType", "resource", "payload", "policyRevision", "connectionGeneration", "expiresAt", "tenantId", "homeAccountId"].sort();
 
 export class GovernanceService {
@@ -73,10 +73,14 @@ export class GovernanceService {
     return { authorized: true as const, policyRevision: policy.revision, connectionGeneration: policy.generation };
   }
 
-  async prepare(input: { identity: AgentIdentity; connectionId: string; operationType: OperationType; resource: string; payload: Json; ttlMs?: number;
+  async prepare(input: { identity: AgentIdentity; connectionId: string; operationType: OperationType; resource: string; payload: Json; ttlMs?: number; issueId?: string;
     expectedAuthority?: Pick<ConnectionPolicy, "revision" | "generation" | "tenantId" | "homeAccountId"> }): Promise<PublicOperation> {
     requireIdentity(input.identity); requireId(input.connectionId);
     requireOperationType(input.operationType, false); requireResource(input.resource);
+    if (input.issueId !== undefined) {
+      requireId(input.issueId);
+      if (input.operationType !== "mail-send") throw new GovernanceError("operation_forbidden");
+    }
     const ttlMs = input.ttlMs ?? 15 * 60_000;
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 60 * 60_000) throw new GovernanceError("expiry_invalid");
     await this.#currentAgent(input.identity);
@@ -92,6 +96,7 @@ export class GovernanceService {
       policyRevision: policy.revision, connectionGeneration: policy.generation,
       tenantId: policy.tenantId, homeAccountId: policy.homeAccountId,
       expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
+      ...(input.issueId ? { issueId: input.issueId } : {}),
     });
     const canonical = canonicalJson(snapshot);
     const id = this.#newId(); requireId(id);
@@ -107,23 +112,26 @@ export class GovernanceService {
       snapshotHash: hash(canonical), envelope, expiresAt: snapshot.expiresAt, createdAt: now.toISOString(),
       state: "pending", decisionUserId: null, decidedAt: null, executorNonce: null, reservedAt: null,
       completedAt: null, result: null, privateResultEnvelope: null, privateResultExpiresAt: null, metadataPurgedAt: null, metadataPurgeAfter: new Date(now.getTime()+this.#metadataTtlMs).toISOString(), audit: [{ state: "pending", actorId: snapshot.agentId, at: now.toISOString(), correlationId: id }],
+      ...(snapshot.issueId ? { issueId: snapshot.issueId, mailIntentHash: hash(canonicalJson({ connectionId: snapshot.connectionId, payload: snapshot.payload })) } : {}),
     };
     if (!await this.#storage(() => this.#store.insertOperation(record))) throw new GovernanceError("operation_invalidated");
     return publicOperation(record);
   }
 
-  async preview(input: { companyId: string; operationId: string; userId: string }) {
+  async preview(input: { companyId: string; operationId: string; userId: string; issueId?: string }) {
     requireId(input.userId);
     const record = await this.#find(input.companyId, input.operationId);
+    if (record.issueId !== input.issueId) throw new GovernanceError("operation_not_found");
     await this.#currentPolicy(record, input.userId);
     const snapshot = await this.#snapshot(record);
     return { operation: publicOperation(record), snapshot, snapshotHash: record.snapshotHash };
   }
 
-  async decide(input: { companyId: string; operationId: string; userId: string; snapshotHash: string; approve: boolean }): Promise<PublicOperation> {
+  async decide(input: { companyId: string; operationId: string; userId: string; snapshotHash: string; approve: boolean; issueId?: string }): Promise<PublicOperation> {
     requireId(input.userId);
     if (typeof input.approve !== "boolean") throw new GovernanceError("decision_invalid");
     const record = await this.#find(input.companyId, input.operationId);
+    if (record.issueId !== input.issueId || (record.issueId && input.approve)) throw new GovernanceError("operation_not_found");
     if (record.state !== "pending") throw new GovernanceError("operation_state_invalid");
     await this.#currentPolicy(record, input.userId);
     await this.#snapshot(record);
@@ -133,13 +141,22 @@ export class GovernanceService {
     return publicOperation(await this.#find(input.companyId, input.operationId));
   }
 
-  async execute(input: { companyId: string; operationId: string }): Promise<PublicOperation> {
+  async execute(input: { companyId: string; operationId: string; taskApproval?: { issueId: string; userId: string; snapshotHash: string; assertIssue: (agentId: string, projectId: string | null) => Promise<void> } }): Promise<PublicOperation> {
     if (!this.#executor) throw new GovernanceError("executor_unavailable");
+    const { taskApproval, ...operation } = input;
     const record = await this.#find(input.companyId, input.operationId);
-    if (record.state !== "approved" || !record.decisionUserId) throw new GovernanceError("operation_state_invalid");
-    await this.#currentPolicy(record, record.decisionUserId);
+    if (record.issueId !== taskApproval?.issueId) throw new GovernanceError("operation_not_found");
+    if (taskApproval && taskApproval.snapshotHash !== record.snapshotHash) throw new GovernanceError("snapshot_mismatch");
+    const approver = taskApproval?.userId ?? record.decisionUserId;
+    if (record.state !== (taskApproval ? "pending" : "approved") || !approver) throw new GovernanceError("operation_state_invalid");
+    await this.#currentPolicy(record, approver);
+    if (taskApproval) {
+      await this.#snapshot(record);
+      await taskApproval.assertIssue(record.agentId, record.projectId);
+    }
     const executorNonce = this.#newId(); requireId(executorNonce);
-    if (!await this.#storage(() => this.#store.reserve({ ...input, snapshotHash: record.snapshotHash, executorNonce, correlationId: this.#newId() }))) throw new GovernanceError("operation_invalidated");
+    if (!await this.#storage(() => this.#store.reserve({ ...operation, snapshotHash: record.snapshotHash, executorNonce, correlationId: this.#newId(),
+      ...(taskApproval ? { taskApproval: { issueId: taskApproval.issueId, userId: taskApproval.userId } } : {}) }))) throw new GovernanceError("operation_invalidated");
     const startedAt = this.#now().toISOString();
     await this.#emit(record.companyId, { kind: "operation", operationType: record.operationType, outcome: "executing", durationMs: this.#elapsed(record.createdAt), ...(record.decidedAt ? { approvalDelayMs: this.#elapsed(record.decidedAt) } : {}) });
     let state: "succeeded" | "failed" | "unknown" = "unknown";
@@ -156,7 +173,7 @@ export class GovernanceService {
       await this.#currentPolicy(reserved, reserved.decisionUserId);
     } catch (error) {
       // No external call happened. Persist a definite failure; a failed write remains recoverable.
-      if (!await this.#storage(() => this.#store.finish({ ...input, executorNonce, state: "failed", result: null, correlationId: this.#newId() }))) throw new GovernanceError("operation_invalidated");
+      if (!await this.#storage(() => this.#store.finish({ ...operation, executorNonce, state: "failed", result: null, correlationId: this.#newId() }))) throw new GovernanceError("operation_invalidated");
       await this.#failure(record.companyId, error);
       await this.#emit(record.companyId, { kind: "operation", operationType: record.operationType, outcome: "failed", durationMs: this.#elapsed(startedAt) });
       return publicOperation(await this.#find(input.companyId, input.operationId));
@@ -166,8 +183,9 @@ export class GovernanceService {
         const live = await this.#find(input.companyId, input.operationId);
         if (live.state !== "executing" || live.executorNonce !== executorNonce || live.snapshotHash !== record.snapshotHash || !live.decisionUserId) throw new GovernanceError("operation_invalidated");
         await this.#currentPolicy(live, live.decisionUserId);
+        await taskApproval?.assertIssue(record.agentId, record.projectId);
       };
-      const outcome = await this.#executor(snapshot, assertCurrent);
+      const outcome = await this.#executor(snapshot, assertCurrent, record.id);
       if (!["succeeded", "failed", "unknown"].includes(outcome.state)) throw new Error("invalid outcome");
       result = publicResult(outcome.result, outcome.state);
       const privateData = privateResult(outcome.privateResult);
@@ -184,7 +202,7 @@ export class GovernanceService {
       state = "unknown"; result = null; privateResultEnvelope = null; privateResultExpiresAt = null;
       await this.#failure(record.companyId, error);
     }
-    if (!await this.#storage(() => this.#store.finish({ ...input, executorNonce, state, result, privateResultEnvelope, privateResultExpiresAt, correlationId: this.#newId() }))) throw new GovernanceError("operation_invalidated");
+    if (!await this.#storage(() => this.#store.finish({ ...operation, executorNonce, state, result, privateResultEnvelope, privateResultExpiresAt, correlationId: this.#newId() }))) throw new GovernanceError("operation_invalidated");
     await this.#emit(record.companyId, { kind: "operation", operationType: record.operationType, outcome: state, durationMs: this.#elapsed(startedAt) });
     return publicOperation(await this.#find(input.companyId, input.operationId));
   }
@@ -292,7 +310,7 @@ export class GovernanceService {
       const snapshot = immutableJson(JSON.parse(text)) as OperationSnapshot;
       const canonical = canonicalJson(snapshot);
       if (text !== canonical || hash(canonical) !== record.snapshotHash || snapshot.schemaVersion !== 1 ||
-          JSON.stringify(Object.keys(snapshot).sort()) !== JSON.stringify(snapshotKeys)) throw new Error("mismatch");
+          JSON.stringify(Object.keys(snapshot).sort()) !== JSON.stringify(record.issueId ? [...snapshotKeys, "issueId"].sort() : snapshotKeys) || snapshot.issueId !== record.issueId) throw new Error("mismatch");
       requireIdentity(snapshot); requireId(snapshot.connectionId); requireOperationType(snapshot.operationType, false); requireResource(snapshot.resource);
       for (const field of ["companyId", "connectionId", "agentId", "runId", "projectId", "operationType", "resource", "policyRevision", "connectionGeneration", "expiresAt", "tenantId", "homeAccountId"] as const) {
         if (snapshot[field] !== record[field]) throw new Error("mismatch");
@@ -332,7 +350,7 @@ export class GovernanceService {
 
 function hash(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
 function publicOperation(record: OperationRecord, now?: number): PublicOperation {
-  const { envelope: _envelope, tenantId: _tenantId, homeAccountId: _homeAccountId, privateResultEnvelope: _private, privateResultExpiresAt: _privateExpiry, ...metadata } = record;
+  const { envelope: _envelope, tenantId: _tenantId, homeAccountId: _homeAccountId, privateResultEnvelope: _private, privateResultExpiresAt: _privateExpiry, mailIntentHash: _intent, ...metadata } = record;
   // The retention job may not have run when a reader checks the deadline.
   if (now !== undefined && (record.state === "pending" || record.state === "approved") && Date.parse(record.expiresAt) <= now) {
     metadata.state = "expired";

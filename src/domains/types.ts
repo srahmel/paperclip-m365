@@ -17,5 +17,5 @@ export interface DomainModule {
   tools: DomainToolDeclaration[];
   read(name: string, input: Record<string, unknown>, context: DomainContext): Promise<Json>;
   prepare(name: string, input: Record<string, unknown>, context: DomainContext): Promise<PreparedChange>;
-  execute(snapshot: Readonly<OperationSnapshot>, context: DomainContext): ReturnType<GovernanceExecutor>;
+  execute(snapshot: Readonly<OperationSnapshot>, context: DomainContext, operationId?: string): ReturnType<GovernanceExecutor>;
 }

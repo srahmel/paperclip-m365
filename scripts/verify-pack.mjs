@@ -51,6 +51,7 @@ const requiredFiles = [
   "migrations/006_telemetry.sql",
   "migrations/007_projectless_operations.sql",
   "migrations/008_account_access.sql",
+  "migrations/009_task_mail_receipts.sql",
   "package.json",
 ];
 for (const requiredFile of requiredFiles) {

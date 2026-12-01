@@ -48,7 +48,7 @@ export async function buildOperationPreview(preview: OperationPreview): Promise<
   const snapshot = JSON.parse(canonical) as OperationPreview["snapshot"];
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
   if (digest !== expectedHash) throw new Error("preview_digest_mismatch");
-  if (snapshot.connectionId !== preview.operation.connectionId || snapshot.agentId !== preview.operation.agentId || snapshot.operationType !== preview.operation.operationType || snapshot.resource !== preview.operation.resource) throw new Error("preview_mismatch");
+  if (snapshot.issueId !== preview.operation.issueId || snapshot.connectionId !== preview.operation.connectionId || snapshot.agentId !== preview.operation.agentId || snapshot.operationType !== preview.operation.operationType || snapshot.resource !== preview.operation.resource) throw new Error("preview_mismatch");
   let binaryCount = 0, bytesTotal = 0, truncated = false;
   async function safe(value: Json, depth = 0, expectedHash?: string): Promise<Json> {
     if (depth > 30) throw new Error("preview_invalid");

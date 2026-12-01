@@ -75,7 +75,7 @@ const store = new SqlGovernanceStore(database());
 before(async () => {
   await sql.unsafe(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
   await sql.unsafe(`CREATE SCHEMA "${namespace}"`);
-  for (const migration of ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql"]) {
+  for (const migration of ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql", "009_task_mail_receipts.sql"]) {
     if (migration === "008_account_access.sql") {
       await sql.unsafe(`INSERT INTO "${namespace}".connections
         (company_id,id,display_name,expected_tenant_id,status,created_at,updated_at,policy_bindings)
@@ -117,6 +117,25 @@ async function fixture(shareable = false, projectId: string | null = randomUUID(
 }
 const decision = (operation: OperationRecord) => ({ companyId: operation.companyId,operationId: operation.id,snapshotHash: operation.snapshotHash,userId,approve: true,correlationId: randomUUID() });
 const reservation = (operation: OperationRecord) => ({ companyId: operation.companyId,operationId: operation.id,snapshotHash: operation.snapshotHash,executorNonce: randomUUID(),correlationId: randomUUID() });
+
+test("task mail reserves pending operations with an atomic human decision and rejects duplicate intents", async () => {
+  const legacy = await fixture();
+  const operation = { ...legacy, id: randomUUID(), issueId: randomUUID(), mailIntentHash: "b".repeat(64) };
+  assert.equal(await store.insertOperation(operation), true);
+  assert.equal(await store.insertOperation({ ...operation, id: randomUUID() }), false);
+  assert.equal(await store.reserve(reservation(operation)), false);
+  const scope = { issueId: operation.issueId, userId };
+  assert.equal(await store.reserve({ ...reservation(operation), taskApproval: { ...scope, userId: "unauthorized" } }), false);
+  assert.equal(await store.reserve({ ...reservation(operation), taskApproval: { ...scope, issueId: randomUUID() } }), false);
+  const competing = await Promise.all([store.reserve({ ...reservation(operation), taskApproval: scope }), store.reserve({ ...reservation(operation), taskApproval: scope })]);
+  assert.equal(competing.filter(Boolean).length, 1);
+  const loaded = await store.findOperation(companyId, operation.id);
+  assert.equal(loaded?.issueId, operation.issueId);
+  assert.equal(loaded?.state, "executing");
+  assert.equal(loaded?.decisionUserId, userId);
+  assert.deepEqual(loaded?.audit.map(event => event.state), ["pending", "approved", "executing"]);
+  assert.equal(await store.finish({ ...reservation(operation), executorNonce: loaded!.executorNonce!, state: "succeeded", result: null }), true);
+});
 
 test("account profile migration preserves grants and exclusions, including after all agents are revoked", async () => {
   const [before] = await sql.unsafe(`SELECT policy_bindings,account_access_rules FROM "${namespace}".connections WHERE company_id=$1 AND id=$2`, [companyId,agentId]);

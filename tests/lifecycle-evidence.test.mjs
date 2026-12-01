@@ -41,7 +41,7 @@ const result = {
   readOnlySmoke: "scaffold-status",
   health: "ready",
   migrationCount: 8,
-  migrationKeys: ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql"],
+  migrationKeys: ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql", "009_task_mail_receipts.sql"],
   microsoftIntegration: "governed-operations",
   namespace: "plugin_m365_8b2a74e8fa",
   schemaVersion: 1,
