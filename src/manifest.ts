@@ -19,6 +19,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "database.namespace.write",
     "secrets.read-ref",
     "instance.settings.register",
+    "ui.detailTab.register",
     "access.members.read",
     "agents.read",
     "agent.tools.register",

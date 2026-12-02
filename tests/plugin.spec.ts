@@ -156,7 +156,7 @@ describe("M365 plugin scaffold", () => {
       expect(JSON.stringify(harness.logs)).not.toContain("private-backend-canary");
     } finally { await sessions.shutdown(); create.mockRestore(); provider.mockRestore(); }
   });
-  it("declares only the capabilities needed by its schema and settings entry", () => {
+  it("declares the capabilities needed by its schema and UI entries", () => {
     expect(manifest).toMatchObject({
       id: "srahmel.m365",
       apiVersion: 1,
@@ -176,6 +176,7 @@ describe("M365 plugin scaffold", () => {
       "database.namespace.write",
       "secrets.read-ref",
       "instance.settings.register",
+      "ui.detailTab.register",
       "access.members.read",
       "agents.read",
       "agent.tools.register",
