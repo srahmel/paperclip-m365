@@ -5,6 +5,7 @@ import { GovernanceError, type MailReceiptStatus, type OperationState } from "./
 import { editTaskMailAttachments } from "../domains/mail/index.js";
 import { listTaskAttachments, readTaskAttachments } from "../domains/mail/task-attachments.js";
 import { MAX_MAIL_ATTACHMENTS } from "../domains/mail/attachment-limits.js";
+import { DEFAULT_TASK_MAIL_APPROVAL_MINUTES, isTaskMailApprovalMinutes, taskMailApprovalKey } from "./task-mail-settings.js";
 
 const finishedStates = "('succeeded', 'unknown', 'failed', 'rejected', 'expired')";
 const receiptWindowMs = 60 * 60_000;
@@ -41,6 +42,17 @@ export function registerTaskMail(input: {
   }
 
   const register: typeof input.registerAction = (name, handler) => input.registerAction(name, (params, context) => input.track(() => handler(params, context)));
+  register("task-mail-approval-settings-get", async (_params, context) => {
+    const { companyId } = await input.authorizeHuman(context);
+    const minutes = await ctx.state.get(taskMailApprovalKey(companyId));
+    return { minutes: isTaskMailApprovalMinutes(minutes) ? minutes : DEFAULT_TASK_MAIL_APPROVAL_MINUTES };
+  });
+  register("task-mail-approval-settings-set", async ({ minutes }, context) => {
+    const { companyId } = await input.authorizeHuman(context);
+    if (!isTaskMailApprovalMinutes(minutes)) throw new GovernanceError("expiry_invalid");
+    await ctx.state.set(taskMailApprovalKey(companyId), minutes);
+    return { minutes };
+  });
   register("task-mail-list", async (params, context) => {
     const { companyId } = await input.authorizeHuman(context);
     const issueId = uuid(params.issueId);

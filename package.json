@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-m365",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Governed Microsoft 365 tools for Paperclip",
   "type": "module",
   "license": "MIT",

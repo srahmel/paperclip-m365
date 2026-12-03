@@ -4,6 +4,7 @@ import type { ConnectionPolicy } from "./types.js";
 import { ConnectionAccessError, MicrosoftAuthError, decryptCache, encryptCache } from "../auth/connection-manager.js";
 import { authorizePolicy, canonicalJson, draftSendIntentHash, immutableJson, MAX_RESULT_BYTES, MAX_PRIVATE_RESULT_BYTES, publicResult, privateResult, requireId, requireIdentity, requireOperationType, requireResource, validatePolicy } from "./policy.js";
 import { GovernanceError, type AgentBinding, type AgentIdentity, type GovernanceStore, type Json, type KeyResolver, type OperationRecord, type FullOperationRecord, type PublicResultSummary, type PrivateOperationResult, type OperationSnapshot, type OperationType } from "./types.js";
+import { DEFAULT_TASK_MAIL_APPROVAL_MINUTES, MAX_TASK_MAIL_APPROVAL_MINUTES } from "./task-mail-settings.js";
 
 export type GovernanceExecutor = (snapshot: Readonly<OperationSnapshot>, assertCurrent: () => Promise<void>, operationId?: string) => Promise<{ state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResult?: PrivateOperationResult | null }>;
 export type GovernanceObserver = (companyId: string, event: SignalEvent) => Promise<void>;
@@ -81,8 +82,9 @@ export class GovernanceService {
       requireId(input.issueId);
       if (input.operationType !== "mail-send") throw new GovernanceError("operation_forbidden");
     }
-    const ttlMs = input.ttlMs ?? 15 * 60_000;
-    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 60 * 60_000) throw new GovernanceError("expiry_invalid");
+    const ttlMs = input.ttlMs ?? (input.issueId ? DEFAULT_TASK_MAIL_APPROVAL_MINUTES : 15) * 60_000;
+    const maxTtlMs = (input.issueId ? MAX_TASK_MAIL_APPROVAL_MINUTES : 60) * 60_000;
+    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > maxTtlMs) throw new GovernanceError("expiry_invalid");
     await this.#currentAgent(input.identity);
     const policy = await this.getPolicy(input.identity.companyId, input.connectionId);
     if (input.expectedAuthority && (policy.revision !== input.expectedAuthority.revision || policy.generation !== input.expectedAuthority.generation ||

@@ -81,6 +81,11 @@ the exact message for review. **Send reviewed email now** binds the human's
 decision to that snapshot and reserves the operation in the same database
 statement. Concurrent clicks or retries can dispatch at most one send.
 
+Set the validity in minutes under **Settings → Plugins → Microsoft 365 →
+Mail approvals**. The company setting applies to newly prepared task mail.
+For existing Outlook drafts, the plugin checks the current draft again before
+dispatch and blocks a draft that differs from the reviewed snapshot.
+
 In the review, **Edit attachments** supports files from the operator's device
 and named files already attached to the task. The operator can remove existing
 mail attachments and apply the selection before sending. Applying changes

@@ -6,6 +6,7 @@ import manifest from "../src/manifest.js";
 import { createMailModule, taskMailHeader } from "../src/domains/mail/index.js";
 import { DomainRuntime } from "../src/domains/runtime.js";
 import { GovernanceService } from "../src/governance/governance-service.js";
+import { taskMailApprovalKey } from "../src/governance/task-mail-settings.js";
 import { registerTaskMail } from "../src/governance/task-mail.js";
 import { companyMailReadBinding, type ConnectionPolicy, type GovernanceStore, type OperationRecord } from "../src/governance/types.js";
 import { authorizePolicy, validatePolicy } from "../src/governance/policy.js";
@@ -78,9 +79,12 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
-  it("verifies and reuses an existing reply draft, then sends it through the task approval", async () => {
+  it.each([{ configuredMinutes: null, days: 7 }, { configuredMinutes: 4320, days: 3 }])("keeps a verified reply draft pending for $days days until the human sends it", async ({ configuredMinutes, days }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
     const f = fixture();
     const { ctx } = f.harness;
+    if (configuredMinutes !== null) await ctx.state.set(taskMailApprovalKey(companyId), configuredMinutes);
     f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-get-message")!.resources.push("mail-folder:drafts");
     f.policy.bindings[0]!.rules.push(
       { operationType: "mail-update-draft", resources: ["mail-folder:drafts"] },
@@ -141,6 +145,9 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const prepared = await f.harness.executeTool("mail-prepare-send-draft", draft, identity);
     expect(prepared).toHaveProperty("data");
     const operation = prepared.data as unknown as OperationRecord;
+    const expiry = Date.now() + days * 24 * 60 * 60_000;
+    expect(Date.parse(operation.expiresAt)).toBe(expiry);
+    vi.setSystemTime(expiry - 60_000);
     const preview = await f.service.preview({ companyId, operationId: operation.id, issueId, userId: "approver" });
     expect(preview.snapshot.payload).toMatchObject({ version: 2, message: { bodyText: "New text", attachments: [{ name: "offer.pdf" }] } });
     expect(sent).toBe(false);

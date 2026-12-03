@@ -271,6 +271,26 @@ describe("M365 plugin scaffold", () => {
     expect(JSON.stringify(harness.logs)).not.toMatch(/private|not-a-valid-key/);
   });
 
+  it("validates and stores mail approval minutes for the authorized company", async () => {
+    const harness = createTestHarness({ manifest });
+    seedConnectionManagers(harness);
+    await createM365Plugin().definition.setup(harness.ctx);
+    const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const otherCompany = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const context = { companyId, actor: { type: "user" as const, userId: "user-a" } };
+    const get = () => harness.performAction("task-mail-approval-settings-get", {}, context);
+    const set = (minutes: unknown) => harness.performAction("task-mail-approval-settings-set", { minutes, companyId: otherCompany }, context);
+    await expect(get()).resolves.toEqual({ minutes: 10080 });
+    for (const invalid of [0, 1.5, "1440", 43201]) await expect(set(invalid)).rejects.toThrow("expiry_invalid");
+    await expect(set(1440)).resolves.toEqual({ minutes: 1440 });
+    await expect(get()).resolves.toEqual({ minutes: 1440 });
+    await expect(harness.ctx.state.get({ scopeKind: "company", scopeId: otherCompany, stateKey: "task-mail-approval-minutes" })).resolves.toBeNull();
+    await expect(harness.performAction("task-mail-approval-settings-set", { minutes: 5 }, {
+      ...context, actor: { type: "user", userId: "user-without-grant" },
+    })).rejects.toThrow("connection_management_forbidden");
+    await expect(get()).resolves.toEqual({ minutes: 1440 });
+  });
+
   it("allows database-only status and disconnect without Microsoft configuration", async () => {
     const harness = createTestHarness({ manifest });
     seedConnectionManagers(harness);

@@ -12,6 +12,7 @@ import { settingsStyles } from "./settings-styles.js";
 import { AppSetup } from "./app-setup.js";
 import { connectionErrorText } from "./connection-status.js";
 import { AccountAccessMatrix } from "./access-matrix.js";
+import { TaskMailSettings } from "./task-mail-settings.js";
 export { TaskMailPanel } from "./task-mail-panel.js";
 
 type ScaffoldStatus = {
@@ -168,6 +169,9 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
       <p className="m365-hint">{locale.startsWith("de") ? "Verwalte den Zugriff deiner Agenten auf Microsoft-Konten." : "Manage your agents’ access to Microsoft accounts."}</p>
       </header>
       {context.companyId ? <AccountAccessMatrix key={`matrix:${context.companyId}`} companyId={context.companyId} locale={locale} onSelect={(id) => { setConnectionId(id); void run(() => loadStatus({ connectionId: id })); }} /> : null}
+      {context.companyId ? <details><summary>{locale.startsWith("de") ? "Versandfreigaben" : "Mail approvals"}</summary>
+        <TaskMailSettings key={context.companyId} locale={locale} />
+      </details> : null}
       {loading ? <p>…</p> : null}
       {error || actionError || !context.companyId ? <p role="alert">{t.unavailable}</p> : null}
       <details><summary>{locale.startsWith("de") ? "Microsoft-App einrichten" : "Microsoft app setup"}</summary>

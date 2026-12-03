@@ -30,7 +30,10 @@ all of these values plus the complete payload and both policy and connection
 generations. Canonical JSON rejects getters, custom prototypes, cycles, holes,
 nonfinite/unsafe numbers, and excessive depth or size. The snapshot limit is
 6 MiB, allowing a later domain adapter to enforce the smaller 4 MiB raw-file limit.
-Approval lifetime defaults to 15 minutes and cannot exceed one hour.
+Task-linked mail approval requests default to 10,080 minutes (seven days).
+The Microsoft 365 mail approval setting accepts 1–43,200 minutes for new
+requests in the selected company. Existing requests keep their original expiry.
+Other approval requests default to 15 minutes and have a one-hour maximum.
 
 Snapshots use AES-256-GCM and an operation-specific authenticated-data domain.
 Only authenticated human preview decrypts the stored request. Decisions bind the

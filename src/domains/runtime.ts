@@ -6,6 +6,7 @@ import { GraphError, type GraphRequest, type HttpTransport } from "../graph/type
 import type { GovernanceExecutor, GovernanceObserver, GovernanceService } from "../governance/governance-service.js";
 import { authorizePolicy, immutableJson, privateResult, requireId } from "../governance/policy.js";
 import { agentIdentity } from "../governance/runtime.js";
+import { isTaskMailApprovalMinutes, taskMailApprovalKey } from "../governance/task-mail-settings.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import type { ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
@@ -317,8 +318,10 @@ export class DomainRuntime {
             }
             const prepared = await module.prepare(tool.name, changeParams, context);
             if (issueId) await this.#receiptFolder(context, identity, policy);
+            const approvalMinutes = issueId ? await this.input.ctx.state.get(taskMailApprovalKey(identity.companyId)) : null;
             await context.assertCurrent();
-            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, ...(issueId ? { issueId } : {}),
+            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, issueId,
+              ttlMs: isTaskMailApprovalMinutes(approvalMinutes) ? approvalMinutes * 60_000 : undefined,
               expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } });
             if (prepared.operationType === "mail-send") {
               if (issueId) return { data: operation, content: `Mail prepared in this task's Microsoft 365 section. Request ${operation.id} expires at ${operation.expiresAt}. The operator can review and send it there. The plugin checks Sent Items and resumes the task with the result.` };

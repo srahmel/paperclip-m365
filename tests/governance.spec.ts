@@ -329,6 +329,19 @@ describe("GovernanceService", () => {
     expect(f.operations.size).toBe(0);
   });
 
+  it("allows task mail for up to 30 days and expires the snapshot at its original deadline", async () => {
+    const f = fixture();
+    const issueId = "issue-a";
+    const ttlMs = 30 * 24 * 60 * 60_000;
+    await expect(f.service.prepare({ ...request, issueId, ttlMs: ttlMs + 1 })).rejects.toThrow("expiry_invalid");
+    const operation = await f.service.prepare({ ...request, issueId, ttlMs });
+    const preview = () => f.service.preview({ companyId: identity.companyId, operationId: operation.id, userId: "user-a", issueId });
+    f.setNow("2026-12-19T11:59:59Z");
+    await expect(preview()).resolves.toMatchObject({ operation: { state: "pending" } });
+    f.setNow("2026-12-19T12:00:00Z");
+    await expect(preview()).rejects.toThrow("operation_expired");
+  });
+
   it("rejects self-approval and execution even if a colliding agent ID is listed as a live human approver", async () => {
     const executor = vi.fn(async () => ({ state: "succeeded" as const, result: null }));
     const f = fixture(executor); f.policy.approverUserIds = [identity.agentId];
