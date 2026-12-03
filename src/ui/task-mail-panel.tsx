@@ -130,14 +130,14 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
     </article>)}
     {review && <section aria-label={t.review}>
       <OperationPreviewContent model={review.model} locale={locale} />
-      <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
+      {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
         attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
         edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
           const operationId = review.preview.operation.id;
           const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
           await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
             issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId);
-        })} />
+        })} />}
       <button type="button" disabled={busy || attachmentsChanged || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
       <button type="button" disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
       <button type="button" onClick={() => setReview(null)}>{t.close}</button>

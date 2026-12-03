@@ -11,7 +11,7 @@ const receiptWindowMs = 60 * 60_000;
 type DueMail = {
   id: string; company_id: string; issue_id: string; run_id: string; agent_id: string; project_id: string | null;
   connection_id: string; connection_generation: number; tenant_id: string; home_account_id: string;
-  state: OperationState; reserved_at: string | Date; mail_receipt_status: MailReceiptStatus | null;
+  state: OperationState; reserved_at: string | Date; mail_receipt_status: MailReceiptStatus | null; mail_intent_hash: string;
 };
 
 function uuid(value: unknown): string {
@@ -100,7 +100,7 @@ export function registerTaskMail(input: {
 
   ctx.jobs.register("task-mail-reconcile", () => input.track(async () => {
     const rows = await ctx.db.query<DueMail>(`SELECT id,company_id,issue_id,run_id,agent_id,project_id,connection_id,
-      connection_generation,tenant_id,home_account_id,state,reserved_at,mail_receipt_status
+      connection_generation,tenant_id,home_account_id,state,reserved_at,mail_receipt_status,mail_intent_hash
       FROM ${operations} WHERE issue_id IS NOT NULL AND mail_woken_at IS NULL AND state IN ${finishedStates}
       AND (mail_check_after IS NULL OR mail_check_after <= now()) ORDER BY mail_check_after NULLS FIRST,created_at LIMIT 4`);
     for (const row of rows) {
@@ -126,7 +126,7 @@ export function registerTaskMail(input: {
         try {
           sentAt = await input.runtime.findMailReceipt({ companyId: row.company_id, agentId: row.agent_id, projectId: row.project_id,
             runId: row.run_id, connectionId: row.connection_id, connectionGeneration: row.connection_generation,
-            tenantId: row.tenant_id, homeAccountId: row.home_account_id, operationId: row.id, reservedAt });
+            tenantId: row.tenant_id, homeAccountId: row.home_account_id, operationId: row.id, reservedAt, intentHash: row.mail_intent_hash });
         } catch { ctx.logger.warn("task_mail_receipt_lookup_deferred"); }
         if (sentAt) status = "confirmed";
         else if (Date.now() - Date.parse(reservedAt) >= receiptWindowMs) status = "unconfirmed";

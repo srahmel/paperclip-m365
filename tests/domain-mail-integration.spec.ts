@@ -78,6 +78,80 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
+  it("verifies and reuses an existing reply draft, then sends it through the task approval", async () => {
+    const f = fixture();
+    const { ctx } = f.harness;
+    f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-get-message")!.resources.push("mail-folder:drafts");
+    f.policy.bindings[0]!.rules.push(
+      { operationType: "mail-update-draft", resources: ["mail-folder:drafts"] },
+      { operationType: "mail-list-messages", resources: ["mail-folder:sent"] },
+    );
+    vi.spyOn(ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue);
+    vi.spyOn(ctx.issues.summaries, "getOrchestration").mockResolvedValue({
+      issueId, companyId, runs: [{ id: identity.runId, issueId, agentId, status: "running" }],
+    } as Awaited<ReturnType<typeof ctx.issues.summaries.getOrchestration>>);
+    const file = Buffer.from("synthetic PDF");
+    const fileId = "77777777-7777-4777-8777-777777777777";
+    const fileMeta = { id: fileId, companyId, issueId, originalFilename: "offer.pdf", contentType: "application/pdf",
+      byteSize: file.length, sha256: createHash("sha256").update(file).digest("hex") };
+    vi.spyOn(ctx.issues, "listAttachments").mockResolvedValue([fileMeta as IssueAttachment]);
+    vi.spyOn(ctx.issues, "getAttachmentContent").mockResolvedValue({ ...fileMeta, attachmentId: fileId, contentBase64: file.toString("base64") });
+    const attachment = { id: "pdf", name: "offer.pdf", size: file.length, isInline: false, contentType: "application/pdf", "@odata.type": "#microsoft.graph.fileAttachment" };
+    let change = 1, attached = false, sent = false;
+    let text = "Previous text";
+    f.send.mockImplementation(async request => {
+      const { pathname } = new URL(request.url);
+      const json = (data: unknown, status = 200) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(data)) });
+      if (pathname === "/v1.0/me/mailFolders/drafts") return json({ id: "drafts" });
+      if (pathname === "/v1.0/me/mailFolders/sentitems") return json({ id: "sent" });
+      if (pathname === "/v1.0/me/mailFolders/sent/messages") return json({ value: sent ? [{ id: "reply", isDraft: false, sentDateTime: new Date().toISOString() }] : [] });
+      if (pathname === "/v1.0/me/messages/reply/send") {
+        expect(request.method).toBe("POST");
+        expect(request.body).toBeUndefined();
+        sent = true;
+        return { status: 202, headers: {}, body: new Uint8Array() };
+      }
+      if (pathname === "/v1.0/me/messages/reply/attachments/pdf") return json({ ...attachment, contentBytes: file.toString("base64") });
+      if (pathname === "/v1.0/me/messages/reply/attachments") {
+        if (request.method === "GET") return json({ value: attached ? [attachment] : [] });
+        expect(JSON.parse(Buffer.from(request.body!).toString()).contentBytes).toBe(file.toString("base64"));
+        attached = true;
+        change++;
+        return json(attachment, 201);
+      }
+      expect(pathname).toBe("/v1.0/me/messages/reply");
+      if (request.method === "PATCH") {
+        text = JSON.parse(Buffer.from(request.body!).toString()).body.content;
+        change++;
+      }
+      return json({ id: "reply", parentFolderId: "drafts", changeKey: `v${change}`, isDraft: true, subject: "Re: Offer",
+        body: { contentType: "text", content: text }, toRecipients: [{ emailAddress: { address: "to@example.test" } }],
+        ccRecipients: [], bccRecipients: [] });
+    });
+    const draft = { connectionId, issueId, folderId: "drafts", messageId: "reply" };
+    await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v0", bodyText: "New text" }, identity))
+      .resolves.toMatchObject({ error: "operation_invalidated" });
+    await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v1", bodyText: "New text" }, identity))
+      .resolves.toMatchObject({ data: { id: "reply", changeKey: "v2", verified: true } });
+    await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v2", issueAttachmentId: fileId }, identity))
+      .resolves.toMatchObject({ data: { attachmentId: "pdf", changeKey: "v3", verified: true } });
+    await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v3", issueAttachmentId: fileId }, identity))
+      .resolves.toMatchObject({ data: { attachmentId: "pdf", changeKey: "v3", verified: true } });
+    expect(f.send.mock.calls.filter(([req]) => req.method === "POST")).toHaveLength(1);
+    const prepared = await f.harness.executeTool("mail-prepare-send-draft", draft, identity);
+    expect(prepared).toHaveProperty("data");
+    const operation = prepared.data as unknown as OperationRecord;
+    const preview = await f.service.preview({ companyId, operationId: operation.id, issueId, userId: "approver" });
+    expect(preview.snapshot.payload).toMatchObject({ version: 2, message: { bodyText: "New text", attachments: [{ name: "offer.pdf" }] } });
+    expect(sent).toBe(false);
+    await expect(f.service.execute({ companyId, operationId: operation.id, taskApproval: {
+      issueId, userId: "approver", snapshotHash: preview.snapshotHash, assertIssue: async () => {},
+    } })).resolves.toMatchObject({ state: "succeeded", result: { code: "accepted" } });
+    const record = f.records.get(operation.id)!;
+    await expect(f.runtime.findMailReceipt({ ...identity, connectionId, connectionGeneration: 1, tenantId: "tenant", homeAccountId: "account",
+      operationId: operation.id, reservedAt: record.reservedAt!, intentHash: record.mailIntentHash })).resolves.toEqual(expect.any(String));
+  });
+
   it("binds a task approval to the current run, sends once, and wakes the task only after recording the exact Sent Items match", async () => {
     const f = fixture();
     const { ctx } = f.harness;

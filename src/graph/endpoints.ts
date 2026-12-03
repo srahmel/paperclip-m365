@@ -11,7 +11,7 @@ const routes: Record<OperationType, [GraphRequest["method"], RegExp, string]> = 
   "mail-create-draft": ["POST", /^\/me\/messages$/, "Mail.ReadWrite"],
   "mail-update-draft": ["PATCH", new RegExp(`^/me/messages/${id}$`), "Mail.ReadWrite"],
   "mail-create-reply-draft": ["POST", new RegExp(`^/me/messages/${id}/createReply$`), "Mail.ReadWrite"],
-  "mail-send": ["POST", /^\/me\/sendMail$/, "Mail.Send"],
+  "mail-send": ["POST", new RegExp(`^/me/(?:sendMail|messages/${id}/send)$`), "Mail.Send"],
   "mail-delete": ["DELETE", new RegExp(`^/me/messages/${id}$`), "Mail.ReadWrite"],
   "calendar-list-calendars": ["GET", new RegExp(`^/me/(?:calendars(?:/${id})?|outlook/supportedTimeZones)$`), "Calendars.Read"],
   "calendar-list-events": ["GET", new RegExp(`^/me/calendars/${id}/calendarView$`), "Calendars.Read"],
@@ -29,9 +29,14 @@ const routes: Record<OperationType, [GraphRequest["method"], RegExp, string]> = 
   "drive-delete-item": ["DELETE", new RegExp(`^/me/drive/items/${id}$`), "Files.ReadWrite"],
 };
 export const GRAPH_ORIGIN = "https://graph.microsoft.com";
+const draftAttachmentRoute = new RegExp(`^/me/messages/${id}/attachments(?:/${id})?$`);
 export function validateRequest(request: GraphRequest) {
   const route = routes[request.operationType];
-  if (!route || route[0] !== request.method || typeof request.path !== "string" || request.path.length > 4096 || !route[1].test(request.path)) throw new GraphError("endpoint_denied");
+  const draftAttachment = request.operationType === "mail-update-draft" &&
+    ((request.method === "GET" && draftAttachmentRoute.test(request.path)) ||
+     (request.method === "POST" && new RegExp(`^/me/messages/${id}/attachments$`).test(request.path)));
+  if (!route || typeof request.path !== "string" || request.path.length > 4096 ||
+    (!draftAttachment && (route[0] !== request.method || !route[1].test(request.path)))) throw new GraphError("endpoint_denied");
   for (const [index, part] of request.path.split("/").slice(1).entries()) {
     let decoded: string;
     try { decoded = decodeURIComponent(part.replace(/:$/, "")); } catch { throw new GraphError("endpoint_denied"); }
@@ -73,8 +78,10 @@ export function validateRequest(request: GraphRequest) {
   if (url.href.length > 16_384) throw new GraphError("request_invalid");
   if (["drive-replace-content", "drive-rename-item", "drive-delete-item"].includes(request.operationType) && !headers["if-match"]) throw new GraphError("request_invalid");
   let body: Uint8Array | undefined;
-  if (request.method === "GET" || request.method === "DELETE") {
+  const sendExistingDraft = request.operationType === "mail-send" && request.path !== "/me/sendMail";
+  if (request.method === "GET" || request.method === "DELETE" || sendExistingDraft) {
     if (request.body !== undefined) throw new GraphError("request_invalid");
+    if (sendExistingDraft) headers["content-length"] = "0";
   } else if (request.operationType === "drive-create-file" || request.operationType === "drive-replace-content") {
     if (!(request.body instanceof Uint8Array)) throw new GraphError("request_invalid");
     if (request.body.byteLength > FILE_LIMIT) throw new GraphError("size_limit");

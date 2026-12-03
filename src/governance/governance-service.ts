@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Component, SignalEvent } from "../telemetry/types.js";
 import type { ConnectionPolicy } from "./types.js";
 import { ConnectionAccessError, MicrosoftAuthError, decryptCache, encryptCache } from "../auth/connection-manager.js";
-import { authorizePolicy, canonicalJson, immutableJson, MAX_RESULT_BYTES, MAX_PRIVATE_RESULT_BYTES, publicResult, privateResult, requireId, requireIdentity, requireOperationType, requireResource, validatePolicy } from "./policy.js";
+import { authorizePolicy, canonicalJson, draftSendIntentHash, immutableJson, MAX_RESULT_BYTES, MAX_PRIVATE_RESULT_BYTES, publicResult, privateResult, requireId, requireIdentity, requireOperationType, requireResource, validatePolicy } from "./policy.js";
 import { GovernanceError, type AgentBinding, type AgentIdentity, type GovernanceStore, type Json, type KeyResolver, type OperationRecord, type FullOperationRecord, type PublicResultSummary, type PrivateOperationResult, type OperationSnapshot, type OperationType } from "./types.js";
 
 export type GovernanceExecutor = (snapshot: Readonly<OperationSnapshot>, assertCurrent: () => Promise<void>, operationId?: string) => Promise<{ state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResult?: PrivateOperationResult | null }>;
@@ -112,7 +112,7 @@ export class GovernanceService {
       snapshotHash: hash(canonical), envelope, expiresAt: snapshot.expiresAt, createdAt: now.toISOString(),
       state: "pending", decisionUserId: null, decidedAt: null, executorNonce: null, reservedAt: null,
       completedAt: null, result: null, privateResultEnvelope: null, privateResultExpiresAt: null, metadataPurgedAt: null, metadataPurgeAfter: new Date(now.getTime()+this.#metadataTtlMs).toISOString(), audit: [{ state: "pending", actorId: snapshot.agentId, at: now.toISOString(), correlationId: id }],
-      ...(snapshot.issueId ? { issueId: snapshot.issueId, mailIntentHash: hash(canonicalJson({ connectionId: snapshot.connectionId, payload: snapshot.payload })) } : {}),
+      ...(snapshot.issueId ? { issueId: snapshot.issueId, mailIntentHash: taskMailIntent(snapshot) } : {}),
     };
     if (!await this.#storage(() => this.#store.insertOperation(record))) throw new GovernanceError("operation_invalidated");
     return publicOperation(record);
@@ -136,6 +136,7 @@ export class GovernanceService {
     if (record.snapshotHash !== input.snapshotHash) throw new GovernanceError("snapshot_mismatch");
     await this.#currentPolicy(record, input.userId);
     const previous = await this.#snapshot(record);
+    if (existingDraftId(previous)) throw new GovernanceError("operation_forbidden");
     const payload = await edit(previous);
     const snapshot = immutableJson({ ...previous, payload });
     const canonical = canonicalJson(snapshot);
@@ -373,6 +374,20 @@ export class GovernanceService {
 }
 
 function hash(value: string): string { return createHash("sha256").update(value, "utf8").digest("hex"); }
+function existingDraftId(snapshot: Readonly<OperationSnapshot>): string | undefined {
+  const { payload } = snapshot;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.version !== 2) return undefined;
+  const { source } = payload;
+  if (!source || typeof source !== "object" || Array.isArray(source) || typeof source.id !== "string") {
+    throw new GovernanceError("payload_invalid");
+  }
+  return source.id;
+}
+function taskMailIntent(snapshot: Readonly<OperationSnapshot>): string {
+  const draftId = existingDraftId(snapshot);
+  return draftId ? draftSendIntentHash(snapshot.connectionId, draftId)
+    : hash(canonicalJson({ connectionId: snapshot.connectionId, payload: snapshot.payload }));
+}
 function publicOperation(record: OperationRecord, now?: number): PublicOperation {
   const { envelope: _envelope, tenantId: _tenantId, homeAccountId: _homeAccountId, privateResultEnvelope: _private, privateResultExpiresAt: _privateExpiry, mailIntentHash: _intent, ...metadata } = record;
   // The retention job may not have run when a reader checks the deadline.

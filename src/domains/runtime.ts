@@ -9,7 +9,7 @@ import { agentIdentity } from "../governance/runtime.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import type { ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
-import { appendMailAttachments, findTaskMailReceipt, resolveSentItems } from "./mail/index.js";
+import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, saveDraft, validateMailId } from "./mail/index.js";
 import { readTaskAttachments } from "./mail/task-attachments.js";
 
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
@@ -23,6 +23,7 @@ export class DomainRuntime {
   readonly #clients = new Map<string, { hosts: string; client: GraphClient }>();
   readonly #configQueues = new Map<string, Promise<void>>();
   readonly #activeCompanies = new Map<string, number>();
+  readonly #draftWrites = new Set<string>();
   #active = 0;
   #admissions: { companyId: string; at: number }[] = [];
   #lastAdmissionTime = 0;
@@ -220,14 +221,52 @@ export class DomainRuntime {
     return folder;
   }
 
-  async findMailReceipt(input: AgentIdentity & { connectionId: string; connectionGeneration: number; tenantId: string; homeAccountId: string; operationId: string; reservedAt: string }): Promise<string | null> {
+  async findMailReceipt(input: AgentIdentity & { connectionId: string; connectionGeneration: number; tenantId: string; homeAccountId: string; operationId: string; reservedAt: string; intentHash?: string }): Promise<string | null> {
     return this.#run(input.companyId, async () => {
       const policy = await this.input.service().getPolicy(input.companyId, input.connectionId);
       if (policy.generation !== input.connectionGeneration || policy.tenantId !== input.tenantId || policy.homeAccountId !== input.homeAccountId) throw new GovernanceError("operation_invalidated");
       const context = this.#context({ identity: input, connectionId: input.connectionId, policy, assertCurrent: async () => {} });
       const folder = await this.#receiptFolder(context, input, policy);
-      return findTaskMailReceipt(context, folder, input.operationId, input.reservedAt);
+      return findTaskMailReceipt(context, folder, input.operationId, input.reservedAt,
+        input.intentHash ? { connectionId: input.connectionId, hash: input.intentHash } : undefined);
     });
+  }
+
+  async #taskAuthority(identity: AgentIdentity, rawIssueId: unknown) {
+    if (typeof rawIssueId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(rawIssueId)) throw new GovernanceError("input_invalid");
+    const issueId = rawIssueId.toLowerCase();
+    const assertTask = async () => {
+      const { companyId, projectId, agentId, runId } = identity;
+      const issue = await this.input.ctx.issues.get(issueId, companyId);
+      if (!issue || issue.companyId !== companyId || issue.projectId !== projectId || issue.assigneeAgentId !== agentId ||
+        ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_forbidden");
+      const history = await this.input.ctx.issues.summaries.getOrchestration({ issueId, companyId });
+      if (history.companyId !== companyId || history.issueId !== issueId ||
+        !history.runs.some(run => run.id === runId && run.issueId === issueId && run.agentId === agentId && run.status === "running")) {
+        throw new GovernanceError("operation_forbidden");
+      }
+    };
+    await assertTask();
+    return { issueId, assertTask };
+  }
+
+  async #saveTaskDraft(identity: AgentIdentity, connectionId: string, policy: ConnectionPolicy, params: Record<string, unknown>) {
+    const resource = `mail-folder:${validateMailId(params.folderId)}`;
+    const messageId = validateMailId(params.messageId);
+    authorizePolicy(policy, identity, "mail-update-draft", resource);
+    if (!policy.tenantId || !policy.homeAccountId) throw new GovernanceError("connection_unavailable");
+    const { issueId, assertTask } = await this.#taskAuthority(identity, params.issueId);
+    const key = JSON.stringify([identity.companyId, connectionId, messageId]);
+    if (this.#draftWrites.has(key)) throw new GovernanceError("draft_save_in_progress");
+    this.#draftWrites.add(key);
+    try {
+      const files = await readTaskAttachments(this.input.ctx, identity.companyId, issueId,
+        params.issueAttachmentId === undefined ? undefined : [params.issueAttachmentId]);
+      const snapshot: OperationSnapshot = { schemaVersion: 1, ...identity, connectionId, resource, operationType: "mail-update-draft", payload: null,
+        policyRevision: policy.revision, connectionGeneration: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId,
+        expiresAt: new Date((this.input.now ?? Date.now)() + 120_000).toISOString() };
+      return await saveDraft(this.#context({ identity, connectionId, policy, snapshot, assertCurrent: assertTask }), params, files[0]);
+    } finally { this.#draftWrites.delete(key); }
   }
 
   register() {
@@ -244,6 +283,7 @@ export class DomainRuntime {
           const policy = await this.input.service().getPolicy(identity.companyId, connectionId);
           this.#guard();
           const context = this.#context({ identity, connectionId, policy, assertCurrent: async () => {} });
+          if (tool.name === "mail-save-draft") return { data: await this.#saveTaskDraft(identity, connectionId, policy, params) };
           if (["mail-download-attachment", "mail-prepare-download-attachment"].includes(tool.name)) {
             // This read is requested by the user through the agent, like other mail reads.
             // The tool contract forbids autonomous downloads; tool arguments cannot grant access.
@@ -266,15 +306,10 @@ export class DomainRuntime {
             let issueId: string | undefined;
             let changeParams = params;
             if (tool.name === "mail-prepare-send" && params.issueAttachmentIds !== undefined && params.issueId === undefined) throw new GovernanceError("input_invalid");
-            if (tool.name === "mail-prepare-send" && params.issueId !== undefined) {
-              if (typeof params.issueId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(params.issueId)) throw new GovernanceError("input_invalid");
-              issueId = params.issueId.toLowerCase();
-              const issue = await this.input.ctx.issues.get(issueId, identity.companyId);
-              if (!issue || issue.companyId !== identity.companyId || issue.projectId !== identity.projectId || issue.assigneeAgentId !== identity.agentId ||
-                ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_forbidden");
-              const history = await this.input.ctx.issues.summaries.getOrchestration({ issueId, companyId: identity.companyId });
-              if (history.companyId !== identity.companyId || history.issueId !== issueId ||
-                !history.runs.some(run => run.id === identity.runId && run.issueId === issueId && run.agentId === identity.agentId && run.status === "running")) throw new GovernanceError("operation_forbidden");
+            if (tool.name === "mail-prepare-send-draft" || tool.name === "mail-prepare-send" && params.issueId !== undefined) {
+              issueId = (await this.#taskAuthority(identity, params.issueId)).issueId;
+            }
+            if (tool.name === "mail-prepare-send" && issueId) {
               const { issueId: _issueId, issueAttachmentIds, ...mail } = params;
               if (issueAttachmentIds !== undefined) authorizePolicy(policy, identity, "mail-send", "mailbox:self");
               const files = await readTaskAttachments(this.input.ctx, identity.companyId, issueId, issueAttachmentIds);
@@ -300,7 +335,8 @@ export class DomainRuntime {
         })); } catch (error) {
           // Neither arbitrary domain nor provider exception text crosses the tool boundary.
           const code = error instanceof GraphError ? error.code : error instanceof GovernanceError &&
-            ["input_invalid", "permission_denied", "operation_forbidden", "operation_invalidated", "agent_unavailable", "connection_unavailable", "payload_too_large"].includes(error.code) ? error.code : "domain_unavailable";
+            ["input_invalid", "permission_denied", "operation_forbidden", "operation_invalidated", "agent_unavailable", "connection_unavailable", "payload_too_large",
+              "draft_attachment_conflict", "draft_save_unverified", "draft_save_in_progress", "operation_not_found"].includes(error.code) ? error.code : "domain_unavailable";
           return { error: code, ...(error instanceof GraphError && error.diagnostic ? { diagnostic: error.diagnostic } : {}) };
         }
       });

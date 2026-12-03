@@ -39,6 +39,9 @@ export function privateResult(value: unknown): PrivateOperationResult | null {
   return result;
 }
 const allTypes = new Set<string>(operationTypes);
+export function draftSendIntentHash(connectionId: string, draftMessageId: string): string {
+  return createHash("sha256").update(canonicalJson({ connectionId, draftMessageId })).digest("hex");
+}
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor"]);
 
 /** Strict JSON without getters, custom prototypes, lossy numbers, cycles or toJSON hooks. */

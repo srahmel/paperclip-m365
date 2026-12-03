@@ -30,7 +30,7 @@ const mutations = (f: ReturnType<typeof fixture>) => f.request.mock.calls.filter
 
 describe("mail domain closed read contracts", () => {
   it("declares attachment download and legacy tools with closed nested schemas", () => {
-    expect(module.tools).toHaveLength(11);
+    expect(module.tools).toHaveLength(13);
     for (const tool of module.tools) expect(tool.parametersSchema.additionalProperties).toBe(false);
     const schema = module.tools.find((tool) => tool.name === "mail-prepare-send")!.parametersSchema as { properties: { message: { additionalProperties: boolean } } };
     expect(schema.properties.message.additionalProperties).toBe(false);
