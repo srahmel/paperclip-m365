@@ -1,3 +1,4 @@
+import { actionStyles, Button } from "./action-controls.js";
 import { useEffect, useState } from "react";
 import {
   usePluginAction,
@@ -162,8 +163,8 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
   }
 
   return (
-    <div className="m365-settings">
-      <style>{settingsStyles}</style>
+    <div className="m365-ui m365-settings">
+      <style>{settingsStyles + actionStyles}</style>
       <header>
       <h2>{t.title}</h2>
       <p className="m365-hint">{locale.startsWith("de") ? "Verwalte den Zugriff deiner Agenten auf Microsoft-Konten." : "Manage your agents’ access to Microsoft accounts."}</p>
@@ -188,17 +189,17 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
         {t.shareable}
       </label>
       <div className="m365-actions">
-        {connectionId ? <button type="button" onClick={() => {
+        {connectionId ? <Button type="button" onClick={() => {
           actionEpoch.invalidate(); authenticationPoller.stop(); setAuthenticationSession(null);
           setChallenge(null); setConnection(null); setConnectionId(""); setDisplayName("");
           setShareable(false); setActionError(false);
-        }}>{locale.toLowerCase().startsWith("de") ? "Neues Konto vorbereiten" : "Prepare new account"}</button> : null}
-        <button className="m365-primary" disabled={!appReady} type="button" onClick={() => begin(() => startSignIn(buildStartSignInParams({
+        }}>{locale.toLowerCase().startsWith("de") ? "Neues Konto vorbereiten" : "Prepare new account"}</Button> : null}
+        <Button variant="primary" disabled={!appReady} type="button" onClick={() => begin(() => startSignIn(buildStartSignInParams({
           connectionId,
           expectedTenantId,
           displayName,
           shareable,
-        })))}>{t.signIn}</button>
+        })))}>{t.signIn}</Button>
       </div>
       <details>
         <summary>{locale.startsWith("de") ? "Ausgewähltes Konto verwalten" : "Manage selected account"}</summary>
@@ -206,10 +207,10 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
         <details><summary>{locale.startsWith("de") ? "Technische Verbindungs-ID" : "Technical connection ID"}</summary>
         <label>{t.connectionId}<input name="m365-connection-id" autoComplete="off" spellCheck={false} aria-describedby="m365-connection-help" value={connectionId} onChange={(event) => setConnectionId(event.target.value)} /><span id="m365-connection-help" className="m365-hint">{t.connectionHelp}</span></label></details>
         <div className="m365-actions">
-          <button type="button" onClick={() => run(() => loadStatus({ connectionId }))}>{t.status}</button>
-          <button type="button" disabled={!appReady} onClick={() => begin(() => reactivate({ connectionId }))}>{t.reactivate}</button>
+          <Button type="button" onClick={() => run(() => loadStatus({ connectionId }))}>{t.status}</Button>
+          <Button type="button" disabled={!appReady} onClick={() => begin(() => reactivate({ connectionId }))}>{t.reactivate}</Button>
         </div>
-        <details><summary>{t.disconnect}</summary><p className="m365-hint">{t.disconnectHelp}</p><button type="button" onClick={() => { void disconnectConnection(); }}>{t.disconnect}</button></details>
+        <details><summary>{t.disconnect}</summary><p className="m365-hint">{t.disconnectHelp}</p><Button variant="danger" onClick={() => { void disconnectConnection(); }}>{t.disconnect}</Button></details>
       </details>
       {challenge ? (
         <section>

@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { useEffect, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
 import type { TelemetryService } from "../telemetry/telemetry-service.js";
@@ -29,7 +30,7 @@ export function TelemetryPanel({ locale }: { locale: string }) {
   return <section aria-label={de ? "Betriebsüberwachung" : "Operational monitoring"}>
     <h3>{de ? "Betriebsüberwachung" : "Operational monitoring"}</h3>
     <p>{de ? "Inhaltsfreie Messwerte. Fehlende Daten sind kein Gesundheitsnachweis. Eine Zustellbestätigung belegt nur die Annahme durch die Alarmwarteschlange." : "Content-free measurements. Missing data is not proof of health. A delivery receipt proves only acceptance by the alarm queue."}</p>
-    <button type="button" disabled={busy} onClick={() => { void load(); }}>{de ? "Stand laden" : "Load status"}</button>
+    <Button type="button" disabled={busy} onClick={() => { void load(); }}>{de ? "Stand laden" : "Load status"}</Button>
     {busy ? <p role="status">{de ? "Wird geladen…" : "Loading…"}</p> : null}
     {error ? <p role="alert">{de ? "Überwachung nicht verfügbar. Bisherige Daten wurden ausgeblendet." : "Monitoring unavailable. Previous data has been cleared."}</p> : null}
     {data ? <>
@@ -51,7 +52,7 @@ export function TelemetryPanel({ locale }: { locale: string }) {
         {incident.stop ? <p role="alert">{de ? "Mutationen stoppen und Wiederherstellung prüfen." : "Stop mutations and verify recovery."}</p> : null}
         {incident.acknowledgedAt ? <p>{de ? "Quittiert" : "Acknowledged"}: {incident.acknowledgedAt}</p> : incident.deliveryState === "delivered" && incident.receipt ? <>
           <label><input type="checkbox" checked={checked[incident.id] ?? false} onChange={(event) => setChecked((previous) => ({ ...previous, [incident.id]: event.target.checked }))} />{de ? "Ich habe den angegebenen Runbook-Schritt bearbeitet." : "I have performed the specified runbook step."}</label>
-          <button type="button" disabled={busy || !checked[incident.id]} onClick={() => { void load(incident); }}>{de ? "Bearbeitung quittieren" : "Acknowledge handling"}</button>
+          <Button variant="primary" disabled={busy || !checked[incident.id]} onClick={() => { void load(incident); }}>{de ? "Bearbeitung quittieren" : "Acknowledge handling"}</Button>
         </> : null}
       </article>)}
     </> : null}

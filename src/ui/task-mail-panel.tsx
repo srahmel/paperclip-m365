@@ -1,38 +1,15 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePluginAction, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 import type { MailReceiptStatus, OperationState } from "../governance/types.js";
 import { PreviewExpiry, previewIsCurrent, type OperationPreview } from "./governance-model.js";
 import { buildOperationPreview, type PreviewModel } from "./operation-preview-model.js";
 import { OperationPreviewContent } from "./operation-preview.js";
 import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./task-mail-attachments.js";
+import { actionStyles, Button } from "./action-controls.js";
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
-const actionStyle: CSSProperties = {
-  minHeight: 44,
-  padding: "0.5rem 0.875rem",
-  border: "1px solid transparent",
-  borderRadius: "0.5rem",
-  fontWeight: 600,
-  lineHeight: 1.25,
-  cursor: "pointer",
-};
-
-const secondaryActionStyle: CSSProperties = {
-  ...actionStyle,
-  borderColor: "color-mix(in srgb, currentColor 40%, transparent)",
-  background: "transparent",
-};
-
-const sendActionStyle: CSSProperties = {
-  ...actionStyle,
-  flex: "1 1 12rem",
-  background: "#2456d2",
-  color: "#fff",
-};
-
-const disabledActionStyle: CSSProperties = { cursor: "not-allowed", opacity: 0.5 };
 const dialogDivider = "1px solid var(--border, #808080)";
 
 function linkedMailOperation(): string | null {
@@ -185,15 +162,15 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   }
 
   if (!rows?.length && !error && !showDialog) return null;
-  return <section aria-label={t.title}>
+  return <section className="m365-ui" aria-label={t.title}>
+    <style>{actionStyles}</style>
     <h3>{t.title}</h3>
     {error && !showDialog && <p role="alert">{t.error}</p>}
     {rows?.map(item => <article key={item.id}>
       <p>{t[item.receiptStatus ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
       {item.state === "pending" && <>
         <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
-        <button type="button" style={busy ? { ...secondaryActionStyle, ...disabledActionStyle } : secondaryActionStyle}
-          disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</button>
+        <Button disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</Button>
       </>}
     </article>)}
     {showDialog && <dialog ref={dialogRef} aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}
@@ -202,7 +179,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
       <div style={{ display: "flex", flexDirection: "column", maxHeight: "calc(85dvh - 2px)" }}>
         <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", padding: "0.75rem", borderBottom: dialogDivider }}>
           <h4 style={{ fontWeight: 700 }}>{t.review}</h4>
-          <button type="button" style={secondaryActionStyle} onClick={closeReview}>{t.close}</button>
+          <Button onClick={closeReview}>{t.close}</Button>
         </header>
         <div tabIndex={0} style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: "0.75rem" }}>
           {unavailable && <p role="alert">{t.unavailable}</p>}
@@ -220,11 +197,9 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
               })} />}
           </>}
         </div>
-        {review && <footer style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", padding: "0.75rem", borderTop: dialogDivider }}>
-          <button type="button" style={canSend ? sendActionStyle : { ...sendActionStyle, ...disabledActionStyle }}
-            disabled={!canSend} onClick={() => void decision(true)}>{t.send}</button>
-          <button type="button" style={busy ? { ...secondaryActionStyle, ...disabledActionStyle } : secondaryActionStyle}
-            disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
+        {review && <footer className="m365-actions m365-mail-actions" style={{ padding: "0.75rem", borderTop: dialogDivider }}>
+          <Button variant="primary" disabled={!canSend} onClick={() => void decision(true)}>{t.send}</Button>
+          <Button variant="danger" disabled={busy} onClick={() => void decision(false)}>{t.reject}</Button>
         </footer>}
       </div>
     </dialog>}

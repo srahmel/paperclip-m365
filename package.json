@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-m365",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Governed Microsoft 365 tools for Paperclip",
   "type": "module",
   "license": "MIT",
@@ -41,6 +41,7 @@
     "check:policy": "npm run check:dependencies && npm run check:secrets",
     "pack:verify": "node ./scripts/verify-pack.mjs",
     "test": "vitest run --config ./vitest.config.ts && node --test ./tests/package-integrity.test.mjs ./tests/lifecycle-evidence.test.mjs ./tests/lifecycle-watchdog.test.mjs",
+    "test:ui": "node tests/ui-actions.browser.mjs",
     "typecheck": "tsc --noEmit",
     "verify": "npm run check:policy && npm run typecheck && npm test && npm run build && npm run pack:verify"
   },
@@ -53,6 +54,7 @@
     "@types/node": "24.10.1",
     "@types/react": "19.2.18",
     "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "typescript": "7.0.2",

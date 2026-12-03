@@ -65,6 +65,14 @@ jobs:
           WP01_PACKAGE_MANIFEST: ${{ github.workspace }}/wp01-package-manifest.json
         run: npm run verify
 
+      - name: Install Chromium for plugin UI checks
+        if: matrix.platform == 'linux'
+        run: npm exec -- playwright-core install --with-deps --only-shell chromium
+
+      - name: Check plugin action controls in mobile and desktop layouts
+        if: matrix.platform == 'linux'
+        run: npm run test:ui
+
       - name: Upload verified package
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

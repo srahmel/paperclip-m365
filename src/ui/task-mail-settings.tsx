@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { useEffect, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
 import { isTaskMailApprovalMinutes, MAX_TASK_MAIL_APPROVAL_MINUTES } from "../governance/task-mail-settings.js";
@@ -42,7 +43,7 @@ export function TaskMailSettings({ locale }: { locale: string }) {
       <input id="m365-task-mail-approval-minutes" type="number" min="1" max={MAX_TASK_MAIL_APPROVAL_MINUTES} step="1" required
         aria-describedby="m365-task-mail-approval-help" disabled={disabled} value={value}
         onChange={event => { setValue(event.target.value); setStatus("ready"); }} />
-      <button type="submit" disabled={disabled || !isTaskMailApprovalMinutes(minutes)}>{de ? "Speichern" : "Save"}</button>
+      <Button type="submit" variant="primary" disabled={disabled || !isTaskMailApprovalMinutes(minutes)}>{de ? "Speichern" : "Save"}</Button>
     </div>
     <p id="m365-task-mail-approval-help" className="m365-hint">{de
       ? "Gilt für neue Versandfreigaben in Aufgaben. 1.440 Minuten sind ein Tag, 10.080 Minuten eine Woche."

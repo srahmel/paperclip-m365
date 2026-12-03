@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { useEffect, useRef, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
 import type { AccessMatrix } from "../auth/access-matrix.js";
@@ -70,7 +71,7 @@ export function AccountAccessMatrix({ locale, onSelect }: {
     <h3>{de ? "Wer darf auf welches Konto zugreifen?" : "Who can access each account?"}</h3>
     <p>{de ? "Wähle pro Agent und Konto eine Zugriffsstufe. Bestehende Einschränkungen bleiben erhalten, bis du eine Änderung speicherst." : "Choose one access level per agent and account. Existing restrictions stay unchanged until you save a change."}</p>
     <p className="m365-hint">{de ? "Die Stufen gelten innerhalb der eingerichteten Kontogrenzen. Microsoft-Berechtigungen und Paperclip-Toolfreigaben gelten weiterhin. Schreibaktionen benötigen weiterhin eine konkrete Freigabe. Teams wird noch nicht unterstützt." : "Levels apply within the account’s configured boundaries. Microsoft permissions and Paperclip tool access still apply. Writes still require approval for the specific action. Teams is not supported yet."}</p>
-    <button type="button" disabled={busy || !!selection || !!setup} onClick={() => { void refresh(); }}>{busy ? (de ? "Wird geladen…" : "Loading…") : (de ? "Konten laden / aktualisieren" : "Load / refresh accounts")}</button>
+    <Button type="button" disabled={busy || !!selection || !!setup} onClick={() => { void refresh(); }}>{busy ? (de ? "Wird geladen…" : "Loading…") : (de ? "Konten laden / aktualisieren" : "Load / refresh accounts")}</Button>
     {error ? <p role="alert">{de ? "Der aktuelle Stand konnte nicht bestätigt werden. Lade die Konten erneut, bevor du weiterarbeitest." : "The current state could not be confirmed. Reload accounts before making another change."}</p> : null}
     {saved ? <p role="status">{de ? "Kontozugriff gespeichert." : "Account access saved."}</p> : null}
     {setup ? <section className="m365-section" aria-label={de ? "Arbeitskonto einrichten" : "Set up work account"}>
@@ -78,15 +79,15 @@ export function AccountAccessMatrix({ locale, onSelect }: {
       <p>{de ? "Richte dieses neue Konto für kontoweiten Zugriff ein. Kein Agent erhält dadurch Zugriff. Microsoft-Berechtigungen gelten weiterhin." : "Prepare this new account for account-wide access. This does not grant access to any agent. Microsoft permissions still apply."}</p>
       <label className="m365-checkbox"><input type="checkbox" checked={workOnly} disabled={busy} onChange={event => setWorkOnly(event.target.checked)} />{de ? "Dieses Konto enthält ausschließlich Unternehmensdaten, keine privaten oder Liberty-Inhalte. Agenten dürfen nach ihrer Zuweisung auf das gesamte Konto zugreifen." : "This account contains company data only, with no private or Liberty content. Assigned agents may access the entire account."}</label>
       <p>{de ? "Bei gemischten Inhalten abbrechen: Die ausgeschlossenen Bereiche müssen zuerst begrenzt werden." : "For mixed-content accounts, cancel: excluded areas must be restricted first."}</p>
-      <div className="m365-actions"><button type="button" disabled={busy || !workOnly} onClick={() => { void apply(); }}>{de ? "Arbeitskonto einrichten" : "Set up work account"}</button>
-        <button type="button" disabled={busy} onClick={() => { setSetup(null); setWorkOnly(false); }}>{de ? "Abbrechen" : "Cancel"}</button></div>
+      <div className="m365-actions"><Button variant="primary" disabled={busy || !workOnly} onClick={() => { void apply(); }}>{de ? "Arbeitskonto einrichten" : "Set up work account"}</Button>
+        <Button type="button" disabled={busy} onClick={() => { setSetup(null); setWorkOnly(false); }}>{de ? "Abbrechen" : "Cancel"}</Button></div>
     </section> : null}
     {selection ? <section className="m365-section" aria-label={de ? "Änderung prüfen" : "Review change"}>
       <h4 ref={reviewRef} tabIndex={-1}>{de ? "Änderung prüfen" : "Review change"}</h4>
       <p><strong>{selection.agent}</strong> → <strong>{selection.account}</strong>: {labels[selection.level]}</p>
       <p>{de ? "Diese Änderung betrifft nur diesen Agenten und dieses Konto. Die bisherigen Einzelrechte werden durch die gewählte Kontostufe ersetzt." : "This changes only this agent’s access to this account. The selected account level replaces their previous individual grants."}</p>
-      <div className="m365-actions"><button type="button" disabled={busy} onClick={() => { void apply(); }}>{busy ? (de ? "Wird gespeichert…" : "Saving…") : (de ? "Kontozugriff speichern" : "Save account access")}</button>
-        <button type="button" disabled={busy} onClick={() => setSelection(null)}>{de ? "Abbrechen" : "Cancel"}</button></div>
+      <div className="m365-actions"><Button variant="primary" disabled={busy} onClick={() => { void apply(); }}>{busy ? (de ? "Wird gespeichert…" : "Saving…") : (de ? "Kontozugriff speichern" : "Save account access")}</Button>
+        <Button type="button" disabled={busy} onClick={() => setSelection(null)}>{de ? "Abbrechen" : "Cancel"}</Button></div>
     </section> : null}
     {data?.truncated ? <p role="alert">{de ? "Unvollständige Ansicht: maximal 100 Konten und 100 Agenten." : "Incomplete view: at most 100 accounts and 100 agents."}</p> : null}
     {data && !data.connections.length ? <p>{de ? "Verbinde zuerst dein Microsoft-Konto." : "Connect your Microsoft account first."}</p> : null}
@@ -97,8 +98,10 @@ export function AccountAccessMatrix({ locale, onSelect }: {
           <p>{connection.status === "connected" ? (de ? "Verbunden" : "Connected") : (de ? "Anmeldung erforderlich" : "Sign-in required")}</p>
           {connection.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ) ? <p>{de ? "E-Mails für alle Agenten lesbar" : "All agents can read email"}</p> : null}
           {!connection.envelope.length ? <p>{de ? "Kontozugriff muss noch eingerichtet werden." : "Account access setup is still required."}</p> : null}
-          {connection.status === "connected" && !connection.envelope.length && !connection.bindings.length ? <button type="button" disabled={busy || !!selection || !!setup} onClick={() => { setSetup(connection); setWorkOnly(false); setSaved(false); }}>{de ? "Kontozugriff einrichten" : "Set up account access"}</button> : null}
-          <button type="button" disabled={busy || !!selection || !!setup} onClick={() => onSelect(connection.id)}>{de ? "Konto öffnen" : "Open account"}</button>
+          <div className="m365-actions">
+            {connection.status === "connected" && !connection.envelope.length && !connection.bindings.length ? <Button disabled={busy || !!selection || !!setup} onClick={() => { setSetup(connection); setWorkOnly(false); setSaved(false); }}>{de ? "Kontozugriff einrichten" : "Set up account access"}</Button> : null}
+            <Button disabled={busy || !!selection || !!setup} onClick={() => onSelect(connection.id)}>{de ? "Konto öffnen" : "Open account"}</Button>
+          </div>
         </th>)}</tr></thead>
         <tbody>{agents.map(agent => <tr key={agent.id}><th scope="row">{agent.name}</th>
           {data.connections.map(connection => {

@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { startUiPreview } from "../scripts/preview-ui.mjs";
+
+const operation = "33333333-3333-4333-8333-333333333333";
+const { server, origin } = await startUiPreview(0);
+let browser;
+
+async function checkControls(container, expected) {
+  const controls = await container.locator('button:visible, input[type="file"]:visible, summary:visible').evaluateAll(elements => elements.map(control => {
+    const file = control.matches('input[type="file"]');
+    const style = getComputedStyle(control, file ? "::file-selector-button" : null);
+    const box = control.getBoundingClientRect();
+    return { label: control.textContent.trim() || control.labels?.[0]?.textContent.trim(),
+      kind: file ? "file" : control.tagName, variant: control.dataset.variant, height: file ? parseFloat(style.minHeight) : box.height,
+      bordered: parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle === "solid" && style.borderTopColor !== "rgba(0, 0, 0, 0)",
+      filled: style.backgroundColor !== "rgba(0, 0, 0, 0)", disabled: control.matches(":disabled"), opacity: style.opacity };
+  }));
+  for (const label of expected) assert(controls.some(control => control.label === label), `Missing visible control: ${label}`);
+  for (const control of controls) {
+    assert(control.label, "An action is missing a visible label");
+    assert(control.height >= 44, `${control.label}: touch target is only ${control.height}px`);
+    if (control.kind === "SUMMARY") continue;
+    assert(control.bordered || control.filled, `${control.label}: missing visible button styling`);
+    if (control.variant === "primary") assert(control.filled, `${control.label}: missing primary fill`);
+    if (control.kind === "BUTTON" && control.disabled) {
+      assert(Number(control.opacity) < 1, `${control.label}: disabled button looks enabled`);
+    }
+  }
+}
+
+async function checkMail(page) {
+  const dialog = page.getByRole("dialog", { name: "E-Mail prüfen" });
+  const send = dialog.getByRole("button", { name: "Geprüfte Mail jetzt senden" });
+  await send.waitFor();
+  await checkControls(dialog, ["Geprüfte Mail jetzt senden", "Ablehnen", "Schließen", "Anhänge übernehmen"]);
+  const regression = await page.addStyleTag({ content: "dialog .m365-button[data-variant=primary]:not(:disabled) { border: 0 !important; background: transparent !important; }" });
+  try {
+    await assert.rejects(checkControls(dialog, []), /Geprüfte Mail jetzt senden: missing visible button styling/);
+  } finally {
+    await regression.evaluate(style => style.remove());
+  }
+  const before = await send.boundingBox();
+  const preview = dialog.locator('div[tabindex="0"]');
+  await preview.press("End");
+  await page.waitForFunction(() => document.querySelector('dialog[open] div[tabindex="0"]').scrollTop > 0);
+  const after = await send.boundingBox();
+  assert(Math.abs(before.y - after.y) < 1 && after.y + after.height <= page.viewportSize().height, "Send moved off screen while scrolling the preview");
+  const reject = await dialog.getByRole("button", { name: "Ablehnen" }).boundingBox();
+  assert(Math.max(reject.x - after.x - after.width, reject.y - after.y - after.height) >= 8, "Send and reject are not separated");
+  await dialog.getByRole("checkbox", { name: "synthetic.bin aus der Mail entfernen" }).check();
+  assert(await send.isDisabled(), "Send must be disabled during unapplied attachment edits");
+  await checkControls(dialog, ["Auswahl verwerfen"]);
+  await dialog.locator('input[type="file"]').setInputFiles({ name: "fixture.txt", mimeType: "text/plain", buffer: Buffer.from("fixture") });
+  await checkControls(dialog, ["fixture.txt aus der Auswahl entfernen"]);
+  await dialog.getByRole("button", { name: "Auswahl verwerfen" }).click();
+  assert(await send.isEnabled(), "Send did not recover after discarding attachment edits");
+  await page.keyboard.press("Tab");
+  await send.focus();
+  const focus = await send.evaluate(button => getComputedStyle(button).outlineStyle);
+  assert.equal(focus, "solid", "Keyboard focus is missing on Send");
+  await dialog.getByRole("button", { name: "Schließen" }).click();
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Opening the preview executed an action");
+}
+
+async function checkSettings(page) {
+  const settings = page.locator(".m365-settings");
+  const button = name => settings.getByRole("button", { name, exact: true });
+  const reveal = text => settings.locator("summary").filter({ hasText: new RegExp(`^${text}$`) }).click();
+  await button("Kontozugriff einrichten").click();
+  await checkControls(settings, ["Arbeitskonto einrichten", "Abbrechen"]);
+  await button("Abbrechen").click();
+  await settings.getByRole("combobox", { name: /Testagent — Testkonto/ }).selectOption("read");
+  await checkControls(settings, ["Kontozugriff speichern"]);
+  await button("Abbrechen").click();
+  await button("Konto öffnen").first().click();
+  await reveal("Versandfreigaben");
+  await reveal("Microsoft-App einrichten");
+  await reveal("Ausgewähltes Konto verwalten");
+  await reveal("Trennen");
+  await reveal("Technische Details und Betriebsüberwachung");
+  await button("Stand laden").click();
+  await button("Bearbeitung quittieren").waitFor();
+  await checkControls(settings, ["Speichern", "App-Konfiguration speichern", "Anmeldung starten", "Erneut anmelden", "Trennen", "Bearbeitung quittieren"]);
+
+  await reveal("Aktionsfreigaben und Kontoeinrichtung");
+  await reveal("Technische Kontokonfiguration");
+  await button("Berechtigungen laden").click();
+  await button("Anfragen aktualisieren").click();
+  await button("Konkrete Aktion prüfen").click();
+  await button("Genau diese Aktion freigeben").waitFor();
+  await checkControls(settings, ["Genau diese Aktion freigeben", "Genau diese Aktion ablehnen", "Vorschau schließen", "Anfrage dauerhaft ungültig machen"]);
+  await button("Genau diese Aktion freigeben").click();
+  await button("Freigegebene Aktion jetzt ausführen").waitFor();
+  await checkControls(settings, ["Freigegebene Aktion jetzt ausführen"]);
+}
+
+try {
+  browser = await chromium.launch();
+  for (const viewport of [{ width: 390, height: 720 }, { width: 1280, height: 900 }]) {
+    for (const colorScheme of ["dark", "light"]) {
+      const page = await browser.newPage({ viewport, colorScheme });
+      const pageErrors = [];
+      page.on("pageerror", error => pageErrors.push(error.message));
+      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      await page.goto(`${origin}/#m365-mail-${operation}`);
+      await checkMail(page);
+      await checkSettings(page);
+      assert.deepEqual(pageErrors, []);
+      console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
+      await page.close();
+    }
+  }
+} finally {
+  await browser?.close();
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}

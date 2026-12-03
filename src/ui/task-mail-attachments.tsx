@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { useEffect, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
 import { MAX_MAIL_ATTACHMENTS, MAX_MAIL_ATTACHMENT_BYTES, type MailAttachmentInput } from "../domains/mail/attachment-limits.js";
@@ -63,21 +64,23 @@ export function TaskMailAttachments({ companyId, issueId, operationId, attached,
       <input type="checkbox" checked={edit.remove.includes(index)} onChange={event => setEdit({ ...edit, remove: toggle(edit.remove, index, event.target.checked) })} /> {t.remove(file.name)}
     </label>)}</div>}
     <label style={{ display: "block" }}>{t.fromDevice}
-      <input type="file" multiple onChange={event => {
+      <input type="file" className="m365-file-input" multiple onChange={event => {
         const files = Array.from(event.currentTarget.files ?? []);
         if (files.length) setEdit({ ...edit, picked: [...edit.picked, ...files] });
         event.currentTarget.value = "";
       }} />
     </label>
     {edit.picked.length > 0 && <ul aria-label={t.chosen}>{edit.picked.map((file, index) => <li key={index}>
-      {file.name} <button type="button" onClick={() => setEdit({ ...edit, picked: edit.picked.filter((_, item) => item !== index) })}>{t.omit(file.name)}</button>
+      {file.name} <Button type="button" onClick={() => setEdit({ ...edit, picked: edit.picked.filter((_, item) => item !== index) })}>{t.omit(file.name)}</Button>
     </li>)}</ul>}
     {loadError && <p role="status">{t.unavailable}</p>}
     {options.length > 0 && <div><p>{t.fromIssue}</p>{options.map(file => <label key={file.id} style={{ display: "block" }}>
       <input type="checkbox" checked={edit.issueAttachmentIds.includes(file.id)} onChange={event => setEdit({ ...edit, issueAttachmentIds: toggle(edit.issueAttachmentIds, file.id, event.target.checked) })} /> {file.name}
     </label>)}</div>}
     {overLimit && <p role="alert">{t.tooLarge}</p>}
-    <button type="button" disabled={!dirty || overLimit} onClick={apply}>{t.apply}</button>
-    {dirty && <button type="button" onClick={() => setEdit(emptyAttachmentEdit)}>{t.discard}</button>}
+    <div className="m365-actions">
+      <Button variant="primary" disabled={!dirty || overLimit} onClick={apply}>{t.apply}</Button>
+      {dirty && <Button onClick={() => setEdit(emptyAttachmentEdit)}>{t.discard}</Button>}
+    </div>
   </fieldset>;
 }

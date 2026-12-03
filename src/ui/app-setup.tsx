@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { useEffect, useRef, useState } from "react";
 import { appConfigErrorMessage, appFields, configReady, loadAppConfig, saveAppConfig, type AppConfig, type AppFields } from "./app-config.js";
 
@@ -51,7 +52,7 @@ export function AppSetup({ companyId, onLoaded, onReady, locale }: {
     {config && !appFields(config).secretId ? <p role="status">{de ? "Cache-Schlüssel fehlt: Hinterlege die Secret-ID eines vorhandenen Cache-Schlüssels. Tenant-/Client-ID und Scopes kannst du bereits separat speichern." : "Cache key missing: enter the secret ID of an existing cache key. Tenant/client IDs and scopes can already be saved separately."}</p> : null}
     <p className="m365-hint">{de ? "Ohne Pilot-Auswahl bleiben Scopes unverändert. Eine Secret-Referenz bestätigt noch nicht, dass der Schlüssel verfügbar ist. Speichere Änderungen vor dem Anmelden." : "Scopes are preserved unless the pilot option is selected. A secret reference does not prove the key is available. Save changes before signing in."}</p>
     {config && !configReady(config) ? <p role="status">{de ? "Anmeldung gesperrt: Speichere gültige Tenant-/Client-IDs. Zusätzlich werden ein vorhandener Cache-Schlüssel als Secret-Referenz und konfigurierte signInScopes benötigt." : "Sign-in blocked: save valid tenant/client IDs. An existing cache-key secret reference and configured signInScopes are also required."}</p> : null}
-    <div className="m365-actions"><button type="button" disabled={busy} onClick={() => void run(false)}>{de ? "Konfiguration laden" : "Load configuration"}</button><button type="button" className="m365-primary" disabled={busy || config === null} onClick={() => void run(true)}>{busy ? (de ? "Bitte warten…" : "Working…") : (de ? "App-Konfiguration speichern" : "Save app configuration")}</button></div>
+    <div className="m365-actions"><Button type="button" disabled={busy} onClick={() => void run(false)}>{de ? "Konfiguration laden" : "Load configuration"}</Button><Button type="button" variant="primary" disabled={busy || config === null} onClick={() => void run(true)}>{busy ? (de ? "Bitte warten…" : "Working…") : (de ? "App-Konfiguration speichern" : "Save app configuration")}</Button></div>
     <p role={error ? "alert" : "status"} aria-live="polite">{status}</p>
   </section>;
 }

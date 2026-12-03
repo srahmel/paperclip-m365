@@ -20,12 +20,23 @@ offer execution; synchronous UI exclusion and the server reservation CAS guard
 double activation. Unknown, failed and completed operations have no retry button.
 The success text distinguishes service acceptance from confirmed mail delivery.
 
+## Action controls and browser checks
+
+Use the shared `Button` in both plugin UI slots. `npm test` rejects plain
+action buttons in UI components. `npm run test:ui` opens the real components
+with the host-style button reset in Chromium at 390 px and 1280 px in both
+color schemes. It checks size, visible boundaries, primary fill, disabled
+states, keyboard focus, and the send button's position while the mail scrolls.
+It also recreates the missing button styling and expects the check to fail.
+The package workflow requires the browser check before producing the accepted
+release artifact. Install its browser locally with
+`npm exec -- playwright-core install --only-shell chromium`.
+
 ## Browser check performed 19 November 2026
 
-`node scripts/preview-ui.mjs` serves the real panel and preview components from
-`dist/ui-preview` on loopback port 3199 with an explicitly labelled synthetic SDK
-action adapter. It makes no Microsoft or Paperclip requests. The fixture is a
-regular repository test artifact, not a separate checkout or deployment.
+`node scripts/preview-ui.mjs` serves the real panel and preview components
+on loopback port 3199 with an explicitly labelled synthetic SDK action
+adapter. No Microsoft or Paperclip requests are made.
 
 Observed using the integrated browser:
 

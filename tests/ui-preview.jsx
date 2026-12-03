@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { GovernancePanel } from "../src/ui/governance-panel.js";
+import { SettingsPage } from "../src/ui/index.js";
 import { TaskMailPanel } from "../src/ui/task-mail-panel.js";
 import { Fixture } from "./ui-preview-sdk.jsx";
 import { browserCanonicalJson } from "../src/ui/operation-preview-model.js";
@@ -21,6 +21,10 @@ function App() {
     result: state === "succeeded" ? { schemaVersion: 1, code: "accepted", resourceKind: "mail", errorCode: null } : null };
   const policy = { companyId, connectionId, revision, generation: 1, status: "connected", shareable: true, tenantId: "synthetic-tenant", homeAccountId: "synthetic-account",
     bindings: saved?.bindings ?? [{ agentId, rules: [{ operationType: "mail-send", resources: ["mailbox:self"] }] }], approverUserIds: saved?.approverUserIds ?? ["synthetic-human"] };
+  const account = { id: connectionId, displayName: "Testkonto", username: "account@example.test", status: "connected", shareable: true, revision,
+    bindings: [], envelope: [{ operationType: "mail-list-folders", resources: ["mailbox:self"] }] };
+  const newAccount = { ...account, id: "55555555-5555-4555-8555-555555555555", displayName: "Neues Testkonto", envelope: [] };
+  const incident = { id: "synthetic-incident", createdAt: expiresAt, code: "synthetic-warning", severity: "warning", deliveryState: "delivered", receipt: true, runbookStep: "inspect" };
   const snapshot = { schemaVersion: 1, companyId, agentId, connectionId, runId: "synthetic-run", projectId: "synthetic-project", operationType: "mail-send", resource: "mailbox:self",
     policyRevision: revision, connectionGeneration: 1, expiresAt, tenantId: "synthetic-tenant", homeAccountId: "synthetic-account",
     payload: { version: 1, message: { subject: "Synthetische Freigabe", body: { contentType: "Text", content: 'Nur Testdaten. <script>alert("untrusted")</script> bleibt sichtbarer Text.' },
@@ -58,6 +62,10 @@ function App() {
       return { ...taskOperation, state: next };
     }
     if (name === "policy-get") return policy;
+    if (name === "access-matrix") return { connections: [account, newAccount], agents: [{ id: agentId, name: "Testagent", status: "idle" }], truncated: false };
+    if (name === "connection-status") return { ...account, accountUsername: account.username };
+    if (name === "task-mail-approval-settings-get") return { minutes: 10080 };
+    if (name === "telemetry-status") return { evaluatedAt: expiresAt, status: "warning", metrics: "fixture", delivery: "delivered", operatorAcknowledgement: "pending", baselineDays: 7, rules: [], incidents: [incident] };
     if (name === "policy-set") { setSaved(parameters); setRevision(revision + 1); return { ...policy, ...parameters, revision: revision + 1 }; }
     if (name === "operation-list") return companyId === companyA ? [operation] : [];
     if (name === "operation-preview") {
@@ -74,7 +82,7 @@ function App() {
     <p role="status">Unternehmen {companyId === companyA ? "A" : "B"}; simulierte Ausführungen: {executions}; Zugriff: {denied ? "verweigert" : "erlaubt"}</p>
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
     <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
-    <GovernancePanel key={companyId} companyId={companyId} connectionId={connectionId} locale="de" /></Fixture.Provider>;
+    <SettingsPage key={companyId} context={{ companyId }} /></Fixture.Provider>;
 }
 async function hash(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(byte => byte.toString(16).padStart(2, "0")).join("");

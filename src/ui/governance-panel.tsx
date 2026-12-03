@@ -1,3 +1,4 @@
+import { Button } from "./action-controls.js";
 import { permissionLabel } from "./permission-labels.js";
 import { useEffect, useRef, useState } from "react";
 import { usePluginAction } from "@paperclipai/plugin-sdk/ui";
@@ -103,10 +104,10 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
     {notice ? <p role="status">{notice}</p> : null}
     <details><summary>{locale.startsWith("de") ? "Technische Kontokonfiguration" : "Technical account configuration"}</summary><fieldset disabled={busy} style={{ display: "grid", gap: "0.75rem" }}>
       <legend>{t.policy}</legend>
-      <button type="button" onClick={() => run(async () => {
+      <Button type="button" onClick={() => run(async () => {
         const [next, directory] = await Promise.all([getPolicy({ connectionId }), loadDirectory({})]);
         return { next: next as ConnectionPolicy, directory: directory as AccessMatrix };
-      }, ({ next, directory }) => { setAgents(directory.agents); acceptPolicy(next); })}>{t.load}</button>
+      }, ({ next, directory }) => { setAgents(directory.agents); acceptPolicy(next); })}>{t.load}</Button>
       {!policy ? <p>{t.loadingPolicy}</p> : <>
         <p>{t.revision}: {policy.revision}</p>
         {policy.shareable ? <label><input type="checkbox" checked={companyMailRead} onChange={event => {
@@ -125,26 +126,26 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
             {operationTypes.map((type) => <option key={type} value={type}>{permissionLabel(type, locale)}</option>)}
           </select></label>
           <label>{t.resources}<textarea rows={3} value={row.resources} onChange={(event) => changeRow(index, { resources: event.target.value })} /></label>
-          <button type="button" onClick={() => { setRows(rows.filter((_, position) => position !== index)); setAcknowledged(false); }}>{t.remove}</button>
+          <Button type="button" onClick={() => { setRows(rows.filter((_, position) => position !== index)); setAcknowledged(false); }}>{t.remove}</Button>
         </fieldset>)}
-        <button type="button" onClick={() => { setRows([...rows, { agentId: "", operationType: "mail-list-folders", resources: "" }]); setAcknowledged(false); }}>{t.add}</button>
+        <Button type="button" onClick={() => { setRows([...rows, { agentId: "", operationType: "mail-list-folders", resources: "" }]); setAcknowledged(false); }}>{t.add}</Button>
         <details><summary>{locale.startsWith("de") ? "Erweiterte Freigabe-Konfiguration" : "Advanced approval configuration"}</summary><p>{locale.startsWith("de") ? "Paperclip stellt dem Plugin derzeit keine Namen der freigebenden Benutzer bereit. Bestehende Freigebende bleiben unverändert." : "Paperclip does not currently expose approver names to this plugin. Existing approvers are preserved."}</p><label>{t.approvers}<textarea rows={3} value={approvers} onChange={(event) => { setApprovers(event.target.value); setNotice(""); }} /></label></details>
         <p>{t.wildcard}</p>
         {wholeAccount ? <label><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />{t.acknowledge}</label> : null}
-        <button type="button" disabled={incomplete || (wholeAccount && !acknowledged)} onClick={() => run(async () => {
+        <Button variant="primary" disabled={incomplete || (wholeAccount && !acknowledged)} onClick={() => run(async () => {
           const next = buildPolicy(rows, approvers, acknowledged);
           if (companyMailRead) next.bindings.push(companyMailReadBinding());
           return await setPolicy({ connectionId, expectedRevision: policy.revision, ...next }) as ConnectionPolicy;
-        }, (next) => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{t.save}</button>
+        }, (next) => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{t.save}</Button>
       </>}
     </fieldset>
     </details>
     <h4>{t.requests}</h4>
     <p>{t.bounded}</p>
-    <button type="button" disabled={busy} onClick={() => run(async () => await listOperations({}) as PublicOperation[], (next) => {
+    <Button type="button" disabled={busy} onClick={() => run(async () => await listOperations({}) as PublicOperation[], (next) => {
       if (!Array.isArray(next) || next.some((item) => (item as unknown as { companyId: string }).companyId !== companyId)) throw new Error("scope_mismatch");
       setOperations(next.slice(0, 100).filter((operation) => operation.connectionId === connectionId).map((item) => scopedOperation(item, companyId, connectionId)));
-    })}>{t.refresh}</button>
+    })}>{t.refresh}</Button>
     {operations?.length === 0 ? <p>{t.empty}</p> : null}
     {operations?.map((operation) => <article key={operation.id} style={{ border: "1px solid currentColor", padding: "0.75rem", overflowWrap: "anywhere" }}>
       <dl><dt>ID</dt><dd>{operation.id}</dd><dt>{t.agent}</dt><dd>{agents.find(agent => agent.id === operation.agentId)?.name ?? (locale.startsWith("de") ? "Agentenname nicht verfügbar" : "Agent name unavailable")}</dd><dt>{t.type}</dt><dd>{permissionLabel(operation.operationType, locale)}</dd><dt>{t.resource}</dt><dd>{operation.resource}</dd><dt>{t.state}</dt><dd>{operation.state}</dd><dt>{t.expires}</dt><dd>{operation.expiresAt}</dd>
@@ -152,18 +153,19 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
       {operation.state === "unknown" ? <p role="alert">{t.unknown}</p> : null}
       {operation.state === "approved" ? <p>{t.approved}</p> : null}
       {operation.state === "succeeded" ? <p>{locale.toLowerCase().startsWith("de") ? "Ausführung bestätigt. Bei Versand bedeutet Annahme durch den Dienst keine bestätigte Zustellung." : "Execution confirmed. For sending, service acceptance does not confirm delivery."}</p> : null}
-      {canExecute(operation) ? <button type="button" disabled={busy} onClick={() => run(async () => {
+      <div className="m365-actions">
+      {canExecute(operation) ? <Button variant="primary" disabled={busy} onClick={() => run(async () => {
         if (!canExecute(operation)) throw new Error("execution_expired");
         return await execute({ operationId: operation.id }) as PublicOperation;
       }, (next) => {
         scopedOperation(next, companyId, connectionId, operation.id);
         setOperations((current) => current?.map((item) => item.id === next.id ? next : item) ?? null); setNotice(t.changed);
-      })}>{locale.toLowerCase().startsWith("de") ? "Freigegebene Aktion jetzt ausführen" : "Execute approved operation now"}</button> : null}
-      {["pending", "approved"].includes(operation.state) ? <button type="button" disabled={busy} onClick={() => run(async () => await invalidate({ operationId: operation.id }) as PublicOperation, (next) => {
+      })}>{locale.toLowerCase().startsWith("de") ? "Freigegebene Aktion jetzt ausführen" : "Execute approved operation now"}</Button> : null}
+      {["pending", "approved"].includes(operation.state) ? <Button variant="danger" disabled={busy} onClick={() => run(async () => await invalidate({ operationId: operation.id }) as PublicOperation, (next) => {
         scopedOperation(next, companyId, connectionId, operation.id);
         setOperations((current) => current?.map((item) => item.id === next.id ? next : item) ?? null); setNotice(t.changed);
-      })}>{locale.toLowerCase().startsWith("de") ? "Anfrage dauerhaft ungültig machen" : "Permanently invalidate request"}</button> : null}
-      {operation.state === "pending" ? <button type="button" disabled={busy} onClick={() => run(async () => {
+      })}>{locale.toLowerCase().startsWith("de") ? "Anfrage dauerhaft ungültig machen" : "Permanently invalidate request"}</Button> : null}
+      {operation.state === "pending" ? <Button type="button" disabled={busy} onClick={() => run(async () => {
         const next = await getPreview({ operationId: operation.id }) as OperationPreview;
         scopedOperation(next.operation, companyId, connectionId, operation.id);
         if (next.snapshot.companyId !== companyId || next.snapshot.connectionId !== connectionId) throw new Error("scope_mismatch");
@@ -172,18 +174,21 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
         if (next.operation.id !== operation.id || next.operation.connectionId !== connectionId || next.snapshot.companyId !== companyId || next.snapshot.connectionId !== connectionId) throw new Error("scope_mismatch");
         if (!previewIsCurrent(next)) throw new Error("preview_expired");
         setPreview(next); setPreviewModel(model);
-      })}>{t.preview}</button> : null}
+      })}>{t.preview}</Button> : null}
+      </div>
     </article>)}
     {preview ? <section aria-label={t.snapshot}>
       <h4>{t.snapshot}</h4>
       <p>{t.approved}</p>
       {previewModel ? <OperationPreviewContent model={previewModel} locale={locale} /> : null}
       <p style={{ overflowWrap: "anywhere" }}>{t.hash}: {preview.snapshotHash}</p>
-      {previewIsCurrent(preview) ? <>
-        <button type="button" disabled={busy || !previewModel?.approvable} onClick={() => run(async () => { if (!previewIsCurrent(preview) || !previewModel?.approvable) throw new Error("preview_expired"); return await decide({ operationId: preview.operation.id, snapshotHash: preview.snapshotHash, approve: true }) as PublicOperation; }, (next) => { scopedOperation(next, companyId, connectionId, preview.operation.id); setOperations((current) => current?.map((operation) => operation.id === next.id ? next : operation) ?? null); setNotice(t.changed); })}>{t.approve}</button>
-        <button type="button" disabled={busy} onClick={() => run(async () => { if (!previewIsCurrent(preview)) throw new Error("preview_expired"); return await decide({ operationId: preview.operation.id, snapshotHash: preview.snapshotHash, approve: false }) as PublicOperation; }, (next) => { scopedOperation(next, companyId, connectionId, preview.operation.id); setOperations((current) => current?.map((operation) => operation.id === next.id ? next : operation) ?? null); setNotice(t.changed); })}>{t.reject}</button>
-      </> : null}
-      <button type="button" onClick={() => setPreview(null)}>{t.close}</button>
+      <div className="m365-actions">
+        {previewIsCurrent(preview) ? <>
+          <Button variant="primary" disabled={busy || !previewModel?.approvable} onClick={() => run(async () => { if (!previewIsCurrent(preview) || !previewModel?.approvable) throw new Error("preview_expired"); return await decide({ operationId: preview.operation.id, snapshotHash: preview.snapshotHash, approve: true }) as PublicOperation; }, (next) => { scopedOperation(next, companyId, connectionId, preview.operation.id); setOperations((current) => current?.map((operation) => operation.id === next.id ? next : operation) ?? null); setNotice(t.changed); })}>{t.approve}</Button>
+          <Button variant="danger" disabled={busy} onClick={() => run(async () => { if (!previewIsCurrent(preview)) throw new Error("preview_expired"); return await decide({ operationId: preview.operation.id, snapshotHash: preview.snapshotHash, approve: false }) as PublicOperation; }, (next) => { scopedOperation(next, companyId, connectionId, preview.operation.id); setOperations((current) => current?.map((operation) => operation.id === next.id ? next : operation) ?? null); setNotice(t.changed); })}>{t.reject}</Button>
+        </> : null}
+        <Button onClick={() => setPreview(null)}>{t.close}</Button>
+      </div>
     </section> : null}
   </section>;
 }
