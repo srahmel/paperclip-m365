@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePluginAction, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 import type { MailReceiptStatus, OperationState } from "../governance/types.js";
 import { PreviewExpiry, previewIsCurrent, type OperationPreview } from "./governance-model.js";
@@ -9,10 +9,22 @@ import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
+function linkedMailOperation(): string | null {
+  if (typeof window === "undefined") return null;
+  const match = window.location.hash.match(/^#m365-mail-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+function subscribeToMailLink(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
 const copy = {
   de: {
     title: "Microsoft 365 · E-Mail-Versand", review: "E-Mail prüfen", send: "Geprüfte Mail jetzt senden", reject: "Ablehnen", close: "Schließen",
     error: "Der aktuelle Versandstatus konnte nicht sicher gelesen oder geändert werden. Aktualisiere die Ansicht.", expires: "Freigabe möglich bis",
+    unavailable: "Die verlinkte Versandfreigabe ist abgelaufen oder nicht verfügbar.",
     pending: "Wartet auf Versandfreigabe", approved: "Freigegeben", executing: "Versand läuft", rejected: "Abgelehnt", expired: "Freigabe abgelaufen", invalidated: "Anfrage ungültig",
     succeeded: "Von Microsoft angenommen. Prüfung in Gesendete Elemente läuft.", failed: "Versand fehlgeschlagen", unknown: "Versandstatus offen. Prüfung in Gesendete Elemente läuft.",
     confirmed: "Versand in Gesendete Elemente bestätigt", unconfirmed: "Versandstatus offen. Ein erneuter Versand könnte eine Doppelmail erzeugen.",
@@ -20,6 +32,7 @@ const copy = {
   en: {
     title: "Microsoft 365 · Email sending", review: "Review email", send: "Send reviewed email now", reject: "Reject", close: "Close",
     error: "The current send status could not be read or changed safely. Refresh this view.", expires: "Review before",
+    unavailable: "The linked approval has expired or is unavailable.",
     pending: "Awaiting approval to send", approved: "Approved", executing: "Sending", rejected: "Rejected", expired: "Approval expired", invalidated: "Request invalidated",
     succeeded: "Accepted by Microsoft. Checking Sent Items.", failed: "Sending failed", unknown: "Send status uncertain. Checking Sent Items.",
     confirmed: "Sending confirmed in Sent Items", unconfirmed: "Send status uncertain. Sending again could produce a duplicate.",
@@ -27,11 +40,12 @@ const copy = {
 };
 
 export function TaskMailPanel({ context }: PluginDetailTabProps) {
+  const linkedOperation = useSyncExternalStore(subscribeToMailLink, linkedMailOperation, () => null);
   if (context.entityType !== "issue" || !context.companyId) return null;
-  return <ScopedTaskMail key={`${context.companyId}:${context.entityId}`} companyId={context.companyId} issueId={context.entityId} />;
+  return <ScopedTaskMail key={`${context.companyId}:${context.entityId}:${linkedOperation ?? ""}`} companyId={context.companyId} issueId={context.entityId} linkedOperation={linkedOperation} />;
 }
 
-function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: string }) {
+function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: string; issueId: string; linkedOperation: string | null }) {
   const locale = typeof document === "undefined" ? "en" : document.documentElement.lang;
   const t = locale.toLowerCase().startsWith("de") ? copy.de : copy.en;
   const list = usePluginAction("task-mail-list");
@@ -39,13 +53,16 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
   const send = usePluginAction("task-mail-send");
   const reject = usePluginAction("task-mail-reject");
   const editAttachments = usePluginAction("task-mail-edit-attachments");
-  const [rows, setRows] = useState<TaskMailRequest[]>([]);
+  const [rows, setRows] = useState<TaskMailRequest[] | null>(null);
   const [review, setReview] = useState<{ preview: OperationPreview; model: PreviewModel } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [attachmentEdit, setAttachmentEdit] = useState(emptyAttachmentEdit);
   const busyRef = useRef(false);
   const generation = useRef(0);
+  const openedLink = useRef(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -78,7 +95,7 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
     return () => timer.stop();
   }, [review]);
 
-  async function run(action: () => Promise<void>) {
+  const run = useCallback(async (action: () => Promise<void>) => {
     if (busyRef.current) return;
     const current = ++generation.current;
     busyRef.current = true;
@@ -87,7 +104,7 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
     try { await action(); }
     catch { if (generation.current === current) { setReview(null); setError(true); } }
     finally { busyRef.current = false; if (generation.current === current) setBusy(false); }
-  }
+  }, []);
 
   const decision = (approve: boolean) => run(async () => {
     if (!review?.model.approvable || !previewIsCurrent(review.preview) || (approve && attachmentsChanged)) throw new Error("preview_expired");
@@ -98,14 +115,13 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
       companyId: string; issueId: string; id: string; state: OperationState;
     };
     if (outcome.companyId !== companyId || outcome.issueId !== issueId || outcome.id !== operationId) throw new Error("scope_mismatch");
-    if (generation.current === current) setRows(items => items.map(item => item.id === operationId ? { ...item, state: outcome.state } : item));
+    if (generation.current === current) setRows(items => items?.map(item => item.id === operationId ? { ...item, state: outcome.state } : item) ?? null);
   });
 
   const attachmentsChanged = Boolean(attachmentEdit.picked.length || attachmentEdit.issueAttachmentIds.length || attachmentEdit.remove.length);
   const attachedFiles = (review?.preview.snapshot.payload as { message?: { attachments?: { name: string; contentBytes: string }[] } } | undefined)?.message?.attachments ?? [];
 
-  async function acceptPreview(value: unknown, operationId: string) {
-    const current = generation.current;
+  const acceptPreview = useCallback(async (value: unknown, operationId: string, current: number) => {
     const preview = value as OperationPreview;
     if (preview.snapshot.companyId !== companyId || preview.snapshot.issueId !== issueId || preview.operation.id !== operationId || !previewIsCurrent(preview)) throw new Error("scope_mismatch");
     const model = await buildOperationPreview(preview);
@@ -113,34 +129,65 @@ function ScopedTaskMail({ companyId, issueId }: { companyId: string; issueId: st
       setAttachmentEdit(emptyAttachmentEdit);
       setReview({ preview, model });
     }
+  }, [companyId, issueId]);
+
+  const openReview = useCallback((operationId: string) => run(async () => {
+    const current = generation.current;
+    await acceptPreview(await getPreview({ issueId, operationId }), operationId, current);
+  }), [acceptPreview, getPreview, issueId, run]);
+
+  useEffect(() => {
+    if (!linkedOperation || !rows || busy || openedLink.current) return;
+    openedLink.current = true;
+    if (rows.some(item => item.id === linkedOperation && item.state === "pending")) void openReview(linkedOperation);
+    else setUnavailable(true);
+  }, [busy, linkedOperation, openReview, rows]);
+
+  const showDialog = Boolean(review || unavailable || (linkedOperation && error));
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!showDialog || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [showDialog]);
+
+  function closeReview() {
+    setReview(null);
+    setUnavailable(false);
+    setError(false);
   }
 
-  if (!rows.length && !error) return null;
+  if (!rows?.length && !error && !showDialog) return null;
   return <section aria-label={t.title}>
     <h3>{t.title}</h3>
-    {error && <p role="alert">{t.error}</p>}
-    {rows.map(item => <article key={item.id}>
+    {error && !showDialog && <p role="alert">{t.error}</p>}
+    {rows?.map(item => <article key={item.id}>
       <p>{t[item.receiptStatus ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
       {item.state === "pending" && <>
         <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
-        <button type="button" disabled={busy} onClick={() => void run(async () => {
-          await acceptPreview(await getPreview({ issueId, operationId: item.id }), item.id);
-        })}>{t.review}</button>
+        <button type="button" disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</button>
       </>}
     </article>)}
-    {review && <section aria-label={t.review}>
-      <OperationPreviewContent model={review.model} locale={locale} />
-      {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
-        attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
-        edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
-          const operationId = review.preview.operation.id;
-          const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
-          await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
-            issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId);
-        })} />}
-      <button type="button" disabled={busy || attachmentsChanged || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
-      <button type="button" disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
-      <button type="button" onClick={() => setReview(null)}>{t.close}</button>
-    </section>}
+    {showDialog && <dialog ref={dialogRef} aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}
+      style={{ position: "fixed", inset: 0, margin: "auto", width: "min(44rem, calc(100% - 2rem))", maxHeight: "85dvh", overflow: "auto", padding: "1rem",
+        border: "1px solid var(--border, #808080)", borderRadius: "0.75rem", background: "var(--background, Canvas)", color: "var(--foreground, CanvasText)" }}>
+      <button type="button" onClick={closeReview}>{t.close}</button>
+      {unavailable && <p role="alert">{t.unavailable}</p>}
+      {error && <p role="alert">{t.error}</p>}
+      {review && <>
+        <OperationPreviewContent model={review.model} locale={locale} />
+        {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
+          attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
+          edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
+            const operationId = review.preview.operation.id;
+            const current = generation.current;
+            const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
+            await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
+              issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId, current);
+          })} />}
+        <button type="button" disabled={busy || attachmentsChanged || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
+        <button type="button" disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
+      </>}
+    </dialog>}
   </section>;
 }
