@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { usePluginAction, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 import type { MailReceiptStatus, OperationState } from "../governance/types.js";
 import { PreviewExpiry, previewIsCurrent, type OperationPreview } from "./governance-model.js";
@@ -8,6 +8,32 @@ import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
+
+const actionStyle: CSSProperties = {
+  minHeight: 44,
+  padding: "0.5rem 0.875rem",
+  border: "1px solid transparent",
+  borderRadius: "0.5rem",
+  fontWeight: 600,
+  lineHeight: 1.25,
+  cursor: "pointer",
+};
+
+const secondaryActionStyle: CSSProperties = {
+  ...actionStyle,
+  borderColor: "color-mix(in srgb, currentColor 40%, transparent)",
+  background: "transparent",
+};
+
+const sendActionStyle: CSSProperties = {
+  ...actionStyle,
+  flex: "1 1 12rem",
+  background: "#2456d2",
+  color: "#fff",
+};
+
+const disabledActionStyle: CSSProperties = { cursor: "not-allowed", opacity: 0.5 };
+const dialogDivider = "1px solid var(--border, #808080)";
 
 function linkedMailOperation(): string | null {
   if (typeof window === "undefined") return null;
@@ -119,6 +145,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   });
 
   const attachmentsChanged = Boolean(attachmentEdit.picked.length || attachmentEdit.issueAttachmentIds.length || attachmentEdit.remove.length);
+  const canSend = Boolean(review?.model.approvable) && !busy && !attachmentsChanged;
   const attachedFiles = (review?.preview.snapshot.payload as { message?: { attachments?: { name: string; contentBytes: string }[] } } | undefined)?.message?.attachments ?? [];
 
   const acceptPreview = useCallback(async (value: unknown, operationId: string, current: number) => {
@@ -165,29 +192,41 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
       <p>{t[item.receiptStatus ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
       {item.state === "pending" && <>
         <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
-        <button type="button" disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</button>
+        <button type="button" style={busy ? { ...secondaryActionStyle, ...disabledActionStyle } : secondaryActionStyle}
+          disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</button>
       </>}
     </article>)}
     {showDialog && <dialog ref={dialogRef} aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}
-      style={{ position: "fixed", inset: 0, margin: "auto", width: "min(44rem, calc(100% - 2rem))", maxHeight: "85dvh", overflow: "auto", padding: "1rem",
-        border: "1px solid var(--border, #808080)", borderRadius: "0.75rem", background: "var(--background, Canvas)", color: "var(--foreground, CanvasText)" }}>
-      <button type="button" onClick={closeReview}>{t.close}</button>
-      {unavailable && <p role="alert">{t.unavailable}</p>}
-      {error && <p role="alert">{t.error}</p>}
-      {review && <>
-        <OperationPreviewContent model={review.model} locale={locale} />
-        {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
-          attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
-          edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
-            const operationId = review.preview.operation.id;
-            const current = generation.current;
-            const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
-            await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
-              issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId, current);
-          })} />}
-        <button type="button" disabled={busy || attachmentsChanged || !review.model.approvable} onClick={() => void decision(true)}>{t.send}</button>
-        <button type="button" disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
-      </>}
+      style={{ position: "fixed", inset: 0, margin: "auto", width: "min(44rem, calc(100% - 1rem))", maxHeight: "85dvh", overflow: "hidden", padding: 0,
+        border: dialogDivider, borderRadius: "0.75rem", background: "var(--background, Canvas)", color: "var(--foreground, CanvasText)" }}>
+      <div style={{ display: "flex", flexDirection: "column", maxHeight: "calc(85dvh - 2px)" }}>
+        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", padding: "0.75rem", borderBottom: dialogDivider }}>
+          <h4 style={{ fontWeight: 700 }}>{t.review}</h4>
+          <button type="button" style={secondaryActionStyle} onClick={closeReview}>{t.close}</button>
+        </header>
+        <div tabIndex={0} style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: "0.75rem" }}>
+          {unavailable && <p role="alert">{t.unavailable}</p>}
+          {error && <p role="alert">{t.error}</p>}
+          {review && <>
+            <OperationPreviewContent model={review.model} locale={locale} />
+            {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
+              attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
+              edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
+                const operationId = review.preview.operation.id;
+                const current = generation.current;
+                const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
+                await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
+                  issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId, current);
+              })} />}
+          </>}
+        </div>
+        {review && <footer style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", padding: "0.75rem", borderTop: dialogDivider }}>
+          <button type="button" style={canSend ? sendActionStyle : { ...sendActionStyle, ...disabledActionStyle }}
+            disabled={!canSend} onClick={() => void decision(true)}>{t.send}</button>
+          <button type="button" style={busy ? { ...secondaryActionStyle, ...disabledActionStyle } : secondaryActionStyle}
+            disabled={busy} onClick={() => void decision(false)}>{t.reject}</button>
+        </footer>}
+      </div>
     </dialog>}
   </section>;
 }
