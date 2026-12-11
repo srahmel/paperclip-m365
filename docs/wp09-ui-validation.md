@@ -67,7 +67,11 @@ contract. Saving requires host instance-administrator authorization. Tenant and
 client IDs can be saved without a cache key. The optional read-only pilot
 selection explicitly replaces scopes with `User.Read`, `Mail.Read`,
 `Calendars.Read`, and `Files.Read`; otherwise existing scopes are preserved.
-The cache field accepts only an existing secret reference ID, never a key value.
+The cache field is a searchable picker over the company's Paperclip secrets
+(`GET /api/companies/:companyId/secrets`, metadata only). Users search by name,
+key, description or ID; only the selected secret's UUID is stored, never a key
+value. A secret key or name typed instead of a UUID is rejected before saving. If
+the list cannot load, a secret UUID can still be entered directly.
 Saving does not start Microsoft sign-in or grant consent.
 
 Before saving, the UI reads the latest configuration and merges edited settings,

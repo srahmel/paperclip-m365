@@ -11,6 +11,12 @@ export const settingsStyles = `
 .m365-settings label { display: grid; align-content: start; gap: 8px; font-size: 14px; font-weight: 500; }
 .m365-settings input:not([type=checkbox]), .m365-settings textarea, .m365-settings select { display: block; width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--muted-foreground, #777); border-radius: 6px; background: var(--background, #fff); color: var(--foreground, #202020); font: inherit; font-size: 16px; }
 .m365-settings input::placeholder, .m365-settings textarea::placeholder { color: var(--muted-foreground, #686868); opacity: 1; }
+.m365-settings .m365-field { display: grid; align-content: start; gap: 8px; font-size: 14px; font-weight: 500; }
+.m365-settings .m365-picker-box { position: relative; }
+.m365-settings .m365-picker-list { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--border, #bbb); border-radius: 6px; background: var(--popover, var(--background, #fff)); color: var(--popover-foreground, var(--foreground, #202020)); box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
+.m365-settings .m365-picker-list > li { display: grid; gap: 2px; padding: 8px 10px; border-radius: 4px; cursor: pointer; font-weight: 400; }
+.m365-settings .m365-picker-list > li.m365-picker-active, .m365-settings .m365-picker-list > li[aria-selected=true] { background: var(--accent, color-mix(in srgb, currentColor 14%, transparent)); color: var(--accent-foreground, inherit); }
+.m365-settings .m365-picker-title { font-weight: 500; overflow-wrap: anywhere; }
 .m365-settings .m365-checkbox { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; font-weight: 400; }
 .m365-settings input[type=checkbox] { appearance: auto; width: 18px; height: 18px; flex-shrink: 0; margin-top: 2px; accent-color: var(--primary, #202020); }
 .m365-settings :is(input,textarea,select,a):focus-visible { outline: 3px solid var(--ring, #3279d8); outline-offset: 3px; }

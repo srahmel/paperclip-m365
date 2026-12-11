@@ -37,8 +37,16 @@ export async function startUiPreview(port = 3199) {
       response.end(JSON.stringify({ companyId: url.searchParams.get("companyId"), configJson: {
         microsoftTenantId: "66666666-6666-4666-8666-666666666666",
         microsoftClientId: "77777777-7777-4777-8777-777777777777",
-        cacheEncryptionKey: { type: "secret_ref", secretId: "synthetic-reference" }, signInScopes: ["User.Read"],
+        cacheEncryptionKey: { type: "secret_ref", secretId: "88888888-8888-4888-8888-888888888888" }, signInScopes: ["User.Read"],
       } }));
+      return;
+    }
+    if (request.method === "GET" && /^\/api\/companies\/[^/]+\/secrets$/.test(url.pathname)) {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify([
+        { id: "88888888-8888-4888-8888-888888888888", name: "M365_TOKEN_CACHE_KEY", key: "m365_token_cache_key", description: "Synthetic cache key", status: "active" },
+        { id: "99999999-9999-4999-8999-999999999999", name: "SYNTHETIC_OTHER", key: "synthetic_other", description: null, status: "active" },
+      ]));
       return;
     }
     if (request.method !== "GET" || !["/", "/preview.js"].includes(url.pathname)) { response.writeHead(404); response.end(); return; }

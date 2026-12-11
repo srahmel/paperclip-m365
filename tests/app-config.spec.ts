@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { appConfigErrorMessage, appFields, configReady, loadAppConfig, readOnlyPilotScopes, sameConfigValue, saveAppConfig } from "../src/ui/app-config.js";
+import { appConfigErrorMessage, appFields, configReady, filterSecrets, loadAppConfig, loadCompanySecrets, readOnlyPilotScopes, sameConfigValue, saveAppConfig, secretLabel } from "../src/ui/app-config.js";
 
 const companyId = "test-company";
 const fields = { microsoftTenantId: "11111111-1111-4111-8111-111111111111", microsoftClientId: "22222222-2222-4222-8222-222222222222", secretId: "existing-secret" };
@@ -57,7 +57,7 @@ describe("host app configuration", () => {
   });
 
   it("changes only an explicitly edited secret reference and preserves an empty input", async () => {
-    for (const secretId of ["replacement", ""]) {
+    for (const secretId of ["33333333-3333-4333-8333-333333333333", ""]) {
       const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response(config)).mockImplementationOnce(async (_, init) => response(JSON.parse(String(init?.body)).configJson));
       const saved = await saveAppConfig(companyId, { ...fields, secretId }, fetcher, { updateSecret: true });
       expect(saved.cacheEncryptionKey).toEqual(secretId ? { type: "secret_ref", secretId, version: "latest" } : config.cacheEncryptionKey);
@@ -87,5 +87,43 @@ describe("host app configuration", () => {
     expect(configReady(config)).toBe(true);
     for (const invalid of [{ ...config, signInScopes: [] }, { ...config, cacheEncryptionKey: "raw-secret" }, { ...config, cacheEncryptionKey: { type: "secret_ref", secretId: "x", version: 0 } }]) expect(configReady(invalid)).toBe(false);
     expect(appFields({ cacheEncryptionKey: "raw-secret" }).secretId).toBe("");
+  });
+
+  it("rejects a secret key or name before writing", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(config));
+    const failure = await saveAppConfig(companyId, { ...fields, secretId: "m365_token_cache_key" }, fetcher, { updateSecret: true }).catch((error: unknown) => error);
+    expect(appConfigErrorMessage(failure, false)).toContain("not a secret ID");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("cache-key secret picker", () => {
+  const secretId = "2cac675e-7e3b-4aad-9212-f0ff63e5f325";
+  const rows = [
+    { id: secretId, companyId, name: "M365_TOKEN_CACHE_KEY", key: "m365_token_cache_key", description: "Token cache", status: "active", value: "never-shown" },
+    { id: "44444444-4444-4444-8444-444444444444", companyId, name: "OPENAI_API_KEY", key: "openai_api_key", description: null, status: "active" },
+    { id: "not-a-uuid", companyId, name: "Broken", key: "broken", status: "active" },
+    { id: "55555555-5555-4555-8555-555555555555", companyId: "another-company", name: "Foreign", key: "foreign", status: "active" },
+  ];
+
+  it("loads only identifying metadata from the company-scoped secrets endpoint", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(rows)));
+    const options = await loadCompanySecrets(companyId, fetcher);
+    expect(fetcher).toHaveBeenCalledWith(`/api/companies/${companyId}/secrets`, expect.objectContaining({ credentials: "same-origin", redirect: "error" }));
+    expect(options.map((option) => option.id)).toEqual([secretId, "44444444-4444-4444-8444-444444444444"]);
+    expect(JSON.stringify(options)).not.toContain("never-shown");
+    expect(secretLabel(options[0])).toBe("M365_TOKEN_CACHE_KEY (m365_token_cache_key)");
+  });
+
+  it("searches by name, key, description and ID", async () => {
+    const options = await loadCompanySecrets(companyId, vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(rows))));
+    for (const query of ["m365", "token_cache", "TOKEN cache", "2cac675e"]) expect(filterSecrets(options, query).map((option) => option.id)).toEqual([secretId]);
+    expect(filterSecrets(options, "")).toHaveLength(2);
+    expect(filterSecrets(options, "missing")).toEqual([]);
+  });
+
+  it.each([[401, "session"], [403, "administrator"], [500, "request failed"]])("reports HTTP %s when secrets cannot be listed", async (status, expected) => {
+    const failure = await loadCompanySecrets(companyId, vi.fn<typeof fetch>().mockResolvedValue(new Response("{}", { status: Number(status) }))).catch((error: unknown) => error);
+    expect(appConfigErrorMessage(failure, false)).toContain(expected);
   });
 });
