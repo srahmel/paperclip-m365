@@ -37,6 +37,39 @@ describe("AuthenticationSessionRegistry", () => {
   });
 
   afterEach(() => vi.useRealTimers());
+  it("allows only the initiating operator to claim persistence and executes it once", async () => {
+    const registry = new AuthenticationSessionRegistry();
+    const release = deferred<void>();
+    const save = vi.fn(async () => release.promise);
+    try {
+      const operationId = registry.start({ ...binding, run: async ({ finalize }) => finalize(save) });
+      await Promise.resolve();
+      await expect(registry.poll({ ...binding, operationId, initiatorUserId: "another-user" }))
+        .rejects.toThrow("authentication_session_not_found");
+      expect(save).not.toHaveBeenCalled();
+
+      const firstPoll = registry.poll({ ...binding, operationId });
+      await registry.poll({ ...binding, operationId });
+      expect(save).toHaveBeenCalledOnce();
+      release.resolve();
+      await expect(firstPoll).resolves.toMatchObject({ state: "completed" });
+      await expect(registry.poll({ ...binding, operationId })).resolves.toMatchObject({ state: "completed" });
+      expect(save).toHaveBeenCalledOnce();
+    } finally { release.resolve(); await registry.shutdown(); }
+  });
+
+  it("discards a staged result on disconnect without persisting it", async () => {
+    const registry = new AuthenticationSessionRegistry();
+    const save = vi.fn(async () => undefined);
+    try {
+      const operationId = registry.start({ ...binding, run: async ({ finalize }) => finalize(save) });
+      await Promise.resolve();
+      await registry.cancelConnection(binding.companyId, binding.connectionId);
+      await expect(registry.poll({ ...binding, operationId })).rejects.toThrow("authentication_session_not_found");
+      expect(save).not.toHaveBeenCalled();
+    } finally { await registry.shutdown(); }
+  });
+
   it("reports background work until the last parallel operation completes", async () => {
     const registry = new AuthenticationSessionRegistry({
       newId: (() => { let id = 0; return () => `operation-${++id}`; })(),

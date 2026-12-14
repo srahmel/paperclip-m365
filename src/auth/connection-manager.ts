@@ -102,6 +102,8 @@ export class MicrosoftAuthError extends Error {
   }
 }
 
+type PersistSignIn = (save: () => Promise<ConnectionRecord>) => Promise<ConnectionRecord>;
+
 export class ConnectionManager {
   readonly #store: ConnectionStore;
   readonly #provider: MicrosoftAuthProvider;
@@ -206,22 +208,27 @@ export class ConnectionManager {
     connection: ConnectionRecord,
     onChallenge?: (challenge: { userCode: string; verificationUri: string; expiresAt: string }) => void,
     signal?: AbortSignal,
+    finalize: PersistSignIn = (save) => save(),
   ): Promise<ConnectionRecord> {
-    try {
-      return await this.#signIn(connection, onChallenge, signal);
-    } catch (error) {
-      if (error instanceof ConnectionAccessError && error.code === "storage_unavailable") {
-        // A total outage cannot persist its own diagnostic. Best effort only, generation guarded.
-        try { await this.#block(connection, "storage_unavailable"); } catch { /* preserve sanitized failure */ }
+    return this.#signIn(connection, onChallenge, signal, (save) => finalize(async () => {
+      if (signal?.aborted) throw new ConnectionAccessError("operation_invalidated");
+      try {
+        return await save();
+      } catch (error) {
+        if (error instanceof ConnectionAccessError && error.code === "storage_unavailable") {
+          // A total outage cannot persist its own diagnostic. Best effort only, generation guarded.
+          try { await this.#block(connection, "storage_unavailable"); } catch { /* preserve sanitized failure */ }
+        }
+        throw error;
       }
-      throw error;
-    }
+    }));
   }
 
   async #signIn(
     connection: ConnectionRecord,
-    onChallenge?: (challenge: { userCode: string; verificationUri: string; expiresAt: string }) => void,
-    signal?: AbortSignal,
+    onChallenge: ((challenge: { userCode: string; verificationUri: string; expiresAt: string }) => void) | undefined,
+    signal: AbortSignal | undefined,
+    persist: PersistSignIn,
   ): Promise<ConnectionRecord> {
     let key: CacheKey;
     try {
@@ -229,8 +236,10 @@ export class ConnectionManager {
       decodeCacheKey(key.value);
     } catch (error) {
       if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw error;
-      await this.#block(connection, "key_unavailable");
-      throw new ConnectionAccessError("key_unavailable");
+      return persist(async () => {
+        await this.#block(connection, "key_unavailable");
+        throw new ConnectionAccessError("key_unavailable");
+      });
     }
 
     let result: { account: MicrosoftAccount; serializedCache: string };
@@ -243,52 +252,56 @@ export class ConnectionManager {
         signal,
       });
     } catch (error) {
-      if (error instanceof MicrosoftAuthError) {
-        connection.status = error.code;
-        connection.errorCode = error.code;
-        connection.updatedAt = this.#now().toISOString();
-        if (!await this.#store.update(connection, connection.generation)) {
-          throw new ConnectionAccessError("operation_invalidated");
+      return persist(async () => {
+        if (error instanceof MicrosoftAuthError) {
+          connection.status = error.code;
+          connection.errorCode = error.code;
+          connection.updatedAt = this.#now().toISOString();
+          if (!await this.#store.update(connection, connection.generation)) {
+            throw new ConnectionAccessError("operation_invalidated");
+          }
+          throw new ConnectionAccessError(error.code);
         }
-        throw new ConnectionAccessError(error.code);
-      }
-      await this.#block(connection, "provider_unavailable");
-      throw new ConnectionAccessError("provider_unavailable");
+        await this.#block(connection, "provider_unavailable");
+        throw new ConnectionAccessError("provider_unavailable");
+      });
     }
-    if (result.account.tenantId !== connection.expectedTenantId) {
-      connection.status = "blocked";
-      connection.errorCode = "tenant_mismatch";
+    const account = result.account;
+    if (account.tenantId !== connection.expectedTenantId) {
+      return persist(async () => {
+        await this.#block(connection, "tenant_mismatch");
+        throw new ConnectionAccessError("tenant_mismatch");
+      });
+    }
+
+    if (connection.homeAccountId && (account.homeAccountId !== connection.homeAccountId ||
+      account.tenantId !== connection.tenantId)) {
+      return persist(async () => {
+        await this.#block(connection, "account_mismatch");
+        throw new ConnectionAccessError("account_mismatch");
+      });
+    }
+    const envelope = encryptCache(result.serializedCache, key, connection.companyId, connection.id);
+    return persist(async () => {
+      const cacheVersion = await this.#store.compareAndSwapCache(
+        connection.companyId,
+        connection.id,
+        connection.generation,
+        0,
+        envelope,
+      );
+      if (cacheVersion === null) throw new ConnectionAccessError("operation_invalidated");
+
+      connection.tenantId = account.tenantId;
+      connection.homeAccountId = account.homeAccountId;
+      connection.accountUsername = account.username;
+      connection.status = "connected";
       connection.updatedAt = this.#now().toISOString();
       if (!await this.#store.update(connection, connection.generation)) {
         throw new ConnectionAccessError("operation_invalidated");
       }
-      throw new ConnectionAccessError("tenant_mismatch");
-    }
-
-    if (connection.homeAccountId && (result.account.homeAccountId !== connection.homeAccountId ||
-      result.account.tenantId !== connection.tenantId)) {
-      await this.#block(connection, "account_mismatch");
-      throw new ConnectionAccessError("account_mismatch");
-    }
-    const envelope = encryptCache(result.serializedCache, key, connection.companyId, connection.id);
-    const cacheVersion = await this.#store.compareAndSwapCache(
-      connection.companyId,
-      connection.id,
-      connection.generation,
-      0,
-      envelope,
-    );
-    if (cacheVersion === null) throw new ConnectionAccessError("operation_invalidated");
-
-    connection.tenantId = result.account.tenantId;
-    connection.homeAccountId = result.account.homeAccountId;
-    connection.accountUsername = result.account.username;
-    connection.status = "connected";
-    connection.updatedAt = this.#now().toISOString();
-    if (!await this.#store.update(connection, connection.generation)) {
-      throw new ConnectionAccessError("operation_invalidated");
-    }
-    return structuredClone(connection);
+      return structuredClone(connection);
+    });
   }
 
   async getStatus(companyId: string, connectionId: string): Promise<ConnectionRecord> {

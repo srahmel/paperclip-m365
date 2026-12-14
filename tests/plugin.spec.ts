@@ -63,8 +63,13 @@ describe("M365 plugin scaffold", () => {
       const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
       const params = { connectionId: "11111111-1111-4111-8111-111111111111", expectedTenantId: "22222222-2222-4222-8222-222222222222", displayName: "Synthetic" };
       if (action === "reactivate") await manager.createPendingConnection({ companyId, ...params, shareable: false });
-      await expect(harness.performAction(action, params, { companyId, actor: { type: "user", userId: "user-a" } })).resolves.toMatchObject({ status: "pending" });
-      await vi.waitFor(() => expect(observed).toHaveBeenCalledExactlyOnceWith(companyId, { kind: "fault", errorClass: failure === "unexpected" ? "provider" : failure, component: failure === "database" ? "database" : "token" }));
+      const context = { companyId, actor: { type: "user" as const, userId: "user-a" } };
+      const pending = await harness.performAction<{ operationId: string; connectionId: string; status: string }>(action, params, context);
+      expect(pending.status).toBe("pending");
+      await vi.waitFor(async () => {
+        await expect(harness.performAction("authentication-session-status", pending, context)).resolves.toMatchObject({ state: "failed" });
+        expect(observed).toHaveBeenCalledExactlyOnceWith(companyId, { kind: "fault", errorClass: failure === "unexpected" ? "provider" : failure, component: failure === "database" ? "database" : "token" });
+      });
       expect(JSON.stringify([observed.mock.calls, harness.logs])).not.toMatch(/private-(provider|key)-canary/);
     } finally { await sessions.shutdown(); observed.mockRestore(); }
   });
@@ -92,15 +97,25 @@ describe("M365 plugin scaffold", () => {
     signInScopes: ["User.Read"],
     cacheEncryptionKey: { type: "secret_ref", secretId: "cache-key", version: "latest" },
   };
-  it.each(["start-sign-in", "reactivate"])("resolves scoped host dependencies before %s returns and completes authentication afterwards", async (action) => {
+  it.each(["start-sign-in", "reactivate"])("finishes %s only inside the initiating user's authenticated poll", async (action) => {
     const sessions = new AuthenticationSessionRegistry();
     const store = new ActionMemoryStore();
+    let invocationActive = true;
+    const assertInvocationActive = () => {
+      if (!invocationActive) throw new Error("expired invocation scope");
+    };
     const spies = [
       vi.spyOn(SqlConnectionStore.prototype, "create").mockImplementation((...args) => store.create(...args)),
       vi.spyOn(SqlConnectionStore.prototype, "find").mockImplementation((...args) => store.find(...args)),
-      vi.spyOn(SqlConnectionStore.prototype, "update").mockImplementation((...args) => store.update(...args)),
+      vi.spyOn(SqlConnectionStore.prototype, "update").mockImplementation(async (...args) => {
+        assertInvocationActive();
+        return store.update(...args);
+      }),
       vi.spyOn(SqlConnectionStore.prototype, "readCache").mockImplementation((...args) => store.readCache(...args)),
-      vi.spyOn(SqlConnectionStore.prototype, "compareAndSwapCache").mockImplementation((...args) => store.compareAndSwapCache(...args)),
+      vi.spyOn(SqlConnectionStore.prototype, "compareAndSwapCache").mockImplementation(async (...args) => {
+        assertInvocationActive();
+        return store.compareAndSwapCache(...args);
+      }),
       vi.spyOn(SqlConnectionStore.prototype, "disconnect").mockImplementation((...args) => store.disconnect(...args)),
     ];
     const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -114,7 +129,6 @@ describe("M365 plugin scaffold", () => {
     });
     try {
       const harness = createTestHarness({ manifest }); seedConnectionManagers(harness);
-      let invocationActive = true;
       const config = vi.spyOn(harness.ctx.config, "get").mockImplementation(async () => {
         // A real host RPC responds asynchronously, after the start action could have ended.
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -132,8 +146,19 @@ describe("M365 plugin scaffold", () => {
       expect(config).toHaveBeenCalledOnce();
       expect(secret).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(provider).toHaveBeenCalledOnce());
+      const readStatus = () => harness.performAction("authentication-session-status", pending, {
+        companyId, actor: { type: "user", userId: "user-a" },
+      });
+      invocationActive = true;
+      await expect(readStatus()).resolves.toMatchObject({ state: "challenge" });
+      invocationActive = false;
       finish();
-      await vi.waitFor(() => expect(sessions.read({ ...pending, companyId, initiatorUserId: "user-a" }).state).toBe("completed"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect((await store.find(companyId, connectionId))?.status).toBe("pending");
+      expect(store.caches.size).toBe(0);
+      invocationActive = true;
+      await expect(readStatus()).resolves.toMatchObject({ state: "completed" });
+      await expect(readStatus()).resolves.toMatchObject({ state: "completed" });
       expect((await store.find(companyId, connectionId))?.status).toBe("connected");
       expect(store.caches.size).toBe(1);
       expect(config).toHaveBeenCalledOnce();
@@ -417,7 +442,7 @@ describe("M365 plugin scaffold", () => {
         input.onChallenge?.({
           userCode: "synthetic-device-code",
           verificationUri: "https://microsoft.example.test/device",
-          expiresAt: "2026-11-19T10:15:00.000Z",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
         });
         return {
           account: {
@@ -471,10 +496,6 @@ describe("M365 plugin scaffold", () => {
       connectionId: "11111111-1111-4111-8111-111111111111",
     });
     expect(result.operationId).toMatch(/^[0-9a-f-]{36}$/);
-    await vi.waitFor(() => expect(store.connections.get(
-      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:11111111-1111-4111-8111-111111111111",
-    )?.status).toBe("connected"));
-
     await expect(harness.performAction("authentication-session-status", {
       operationId: result.operationId,
       connectionId: result.connectionId,
@@ -491,6 +512,9 @@ describe("M365 plugin scaffold", () => {
       actor: { type: "user", userId: "user-a" },
     })).rejects.toThrow("authentication_session_not_found");
 
+    expect(store.connections.get(
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:11111111-1111-4111-8111-111111111111",
+    )?.status).toBe("pending");
     const session = await harness.performAction<Record<string, unknown>>("authentication-session-status", {
       operationId: result.operationId,
       connectionId: result.connectionId,

@@ -8,17 +8,21 @@ export type AuthenticationChallenge = {
 
 type SessionState = "pending" | "challenge" | "completed" | "failed" | "cancelled";
 
-type AuthenticationSession = {
+type SessionOwner = {
   operationId: string;
   companyId: string;
   initiatorUserId: string;
   connectionId: string;
+};
+
+type AuthenticationSession = SessionOwner & {
   state: SessionState;
   challenge: AuthenticationChallenge | null;
   expiresAt: number;
   terminalAt: number | null;
   controller: AbortController;
   task: Promise<void>;
+  finalize: (() => Promise<void>) | null;
 };
 
 type AuthenticationSessionInput = {
@@ -28,6 +32,7 @@ type AuthenticationSessionInput = {
   run: (input: {
     signal: AbortSignal;
     onChallenge: (challenge: AuthenticationChallenge) => void;
+    finalize: <T>(save: () => Promise<T>) => Promise<T>;
   }) => Promise<void>;
 };
 
@@ -114,11 +119,13 @@ export class AuthenticationSessionRegistry {
       terminalAt: null,
       controller,
       task: Promise.resolve(),
+      finalize: null,
     };
     const task = Promise.resolve().then(async () => {
       try {
         await input.run({
           signal: controller.signal,
+          finalize: (save) => this.#deferFinalization(session, save),
           onChallenge: (challenge) => {
             if (controller.signal.aborted) return;
             session.challenge = { ...challenge };
@@ -153,12 +160,7 @@ export class AuthenticationSessionRegistry {
     return task;
   }
 
-  read(input: {
-    operationId: string;
-    companyId: string;
-    initiatorUserId: string;
-    connectionId: string;
-  }): { operationId: string; connectionId: string; state: SessionState; challenge?: AuthenticationChallenge } {
+  #ownedSession(input: SessionOwner): AuthenticationSession {
     this.#sweep();
     const session = this.#sessions.get(input.operationId);
     if (
@@ -170,6 +172,25 @@ export class AuthenticationSessionRegistry {
     ) {
       throw new Error("authentication_session_not_found");
     }
+    return session;
+  }
+
+  async poll(input: SessionOwner) {
+    const session = this.#ownedSession(input);
+    const finalize = session.finalize;
+    if (finalize) {
+      // Only the authenticated status action can claim and persist the result.
+      // Its host invocation supplies the current scope for the database calls.
+      session.finalize = null;
+      session.expiresAt = Number.POSITIVE_INFINITY;
+      await finalize();
+      await session.task;
+    }
+    return this.read(input);
+  }
+
+  read(input: SessionOwner): { operationId: string; connectionId: string; state: SessionState; challenge?: AuthenticationChallenge } {
+    const session = this.#ownedSession(input);
     const result: ReturnType<AuthenticationSessionRegistry["read"]> = {
       operationId: session.operationId,
       connectionId: session.connectionId,
@@ -181,6 +202,25 @@ export class AuthenticationSessionRegistry {
       this.#scheduleCleanup();
     }
     return result;
+  }
+
+  #deferFinalization<T>(session: AuthenticationSession, save: () => Promise<T>): Promise<T> {
+    const signal = session.controller.signal;
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => {
+        session.finalize = null;
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      session.finalize = async () => {
+        signal.removeEventListener("abort", abort);
+        try { resolve(await save()); }
+        catch (error) { reject(error); }
+      };
+      session.expiresAt = Math.min(session.expiresAt, this.#now().getTime() + this.#terminalRetentionMs);
+      this.#scheduleCleanup();
+    });
   }
 
   async cancelConnection(companyId: string, connectionId: string): Promise<void> {
@@ -215,6 +255,7 @@ export class AuthenticationSessionRegistry {
   #setTerminal(session: AuthenticationSession, state: Extract<SessionState, "completed" | "failed" | "cancelled">): void {
     session.state = state;
     session.challenge = null;
+    session.finalize = null;
     session.expiresAt = Number.POSITIVE_INFINITY;
     session.terminalAt ??= this.#now().getTime();
   }
@@ -222,7 +263,7 @@ export class AuthenticationSessionRegistry {
   #sweep(): void {
     const now = this.#now().getTime();
     for (const session of this.#sessions.values()) {
-      if (session.state === "challenge" && now >= session.expiresAt) {
+      if (session.terminalAt === null && now >= session.expiresAt) {
         session.controller.abort(new Error("authentication_challenge_expired"));
         this.#setTerminal(session, "cancelled");
       }
@@ -251,7 +292,7 @@ export class AuthenticationSessionRegistry {
     this.#cleanupTimer = null;
     if (this.#shuttingDown) return;
     const deadlines = [...this.#sessions.values()].flatMap((session) => {
-      if (session.state === "challenge") return [session.expiresAt];
+      if (Number.isFinite(session.expiresAt)) return [session.expiresAt];
       if (session.terminalAt !== null) return [session.terminalAt + this.#terminalRetentionMs];
       return [];
     });

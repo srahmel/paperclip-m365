@@ -54,15 +54,24 @@ export function createM365Plugin(
         try { await telemetry?.observe(companyId, event); }
         catch { ctx.logger.error("telemetry_unavailable"); }
       };
-      const signIn = async (manager: ConnectionManager, ...args: Parameters<ConnectionManager["signIn"]>) => {
-        try { return await manager.signIn(...args); }
-        catch (error) {
-          // Device authentication continues after the start action returns, so its
-          // failures never reach the action wrapper. Cancellation is not a fault.
-          if (!args[2]?.aborted) {
-            const code = error instanceof ConnectionAccessError ? error.code : "provider_unavailable";
-            await observe(args[0].companyId, { kind: "fault", errorClass: code === "storage_unavailable" ? "database" : code === "key_unavailable" ? "secret" : code === "provider_unavailable" ? "provider" : "token", component: code === "storage_unavailable" ? "database" : "token" });
-          }
+      const signIn = async (manager: ConnectionManager, ...[connection, onChallenge, signal, finalize]: Required<Parameters<ConnectionManager["signIn"]>>) => {
+        const reportFailure = async (error: unknown) => {
+          if (signal.aborted) return;
+          const code = error instanceof ConnectionAccessError ? error.code : "provider_unavailable";
+          await observe(connection.companyId, { kind: "fault", errorClass: code === "storage_unavailable" ? "database" : code === "key_unavailable" ? "secret" : code === "provider_unavailable" ? "provider" : "token", component: code === "storage_unavailable" ? "database" : "token" });
+        };
+        let finalizing = false;
+        try {
+          return await manager.signIn(connection, onChallenge, signal, (save) => finalize(async () => {
+            finalizing = true;
+            try { return await save(); }
+            catch (error) {
+              await reportFailure(error);
+              throw error;
+            }
+          }));
+        } catch (error) {
+          if (!finalizing) await reportFailure(error);
           throw error;
         }
       };
@@ -152,8 +161,8 @@ export function createM365Plugin(
             companyId,
             initiatorUserId: userId,
             connectionId,
-            run: async ({ signal, onChallenge }) => {
-              await signIn(manager, pendingConnection, onChallenge, signal);
+            run: async ({ signal, onChallenge, finalize }) => {
+              await signIn(manager, pendingConnection, onChallenge, signal, finalize);
             },
           });
           return { operationId, connectionId, status: "pending" as const };
@@ -164,7 +173,7 @@ export function createM365Plugin(
 
       registerAction("authentication-session-status", async (params, actionContext) => {
         const { companyId, userId } = await requireConnectionManager(ctx, actionContext);
-        return authenticationSessions.read({
+        return authenticationSessions.poll({
           companyId,
           initiatorUserId: userId,
           connectionId: requireUuid(params.connectionId, "connection_id_invalid"),
@@ -192,8 +201,8 @@ export function createM365Plugin(
             companyId,
             initiatorUserId: userId,
             connectionId,
-            run: async ({ signal, onChallenge }) => {
-              await signIn(manager, pendingConnection, onChallenge, signal);
+            run: async ({ signal, onChallenge, finalize }) => {
+              await signIn(manager, pendingConnection, onChallenge, signal, finalize);
             },
           });
           return { operationId, connectionId, status: "pending" as const };
