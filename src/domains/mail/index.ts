@@ -153,7 +153,14 @@ async function wellKnown(ctx: DomainContext, resource: string, name: string) {
   return id(obj(response.data).id);
 }
 async function drafts(ctx: DomainContext, folder: string) {
-  if (await wellKnown(ctx, folderResource(folder), "drafts") !== folder) throw new GovernanceError("permission_denied");
+  let actualFolder: string;
+  try {
+    actualFolder = await wellKnown(ctx, "mailbox:self", "drafts");
+  } catch (error) {
+    if (!(error instanceof GovernanceError) || error.code !== "operation_forbidden") throw error;
+    actualFolder = await wellKnown(ctx, folderResource(folder), "drafts");
+  }
+  if (actualFolder !== folder) throw new GovernanceError("permission_denied");
 }
 async function deleteAllowed(ctx: DomainContext, folder: string) {
   for (const name of ["deleteditems", "recoverableitemsdeletions"]) if (await wellKnown(ctx, folderResource(folder), name) === folder) throw new GovernanceError("permission_denied");

@@ -61,7 +61,7 @@ function fixture() {
   const send = vi.fn(async (request: HttpRequest) => {
     const url = new URL(request.url);
     if (request.method !== "GET") return { status: url.pathname === "/v1.0/me/sendMail" ? 202 : 201, headers: {}, body: url.pathname === "/v1.0/me/sendMail" ? new Uint8Array() : Buffer.from('{"id":"created-draft"}') };
-    const data = url.pathname === "/v1.0/me/mailFolders/drafts" ? { id: "drafts" } : { id: "message", parentFolderId: "inbox", changeKey: "version-1", isDraft: false, subject: "Synthetic", body: { contentType: "text", content: "Synthetic read" } };
+    const data = url.pathname === "/v1.0/me/mailFolders/drafts" ? { id: "drafts" } : { id: "message", parentFolderId: "inbox", changeKey: "version-1", isDraft: false, subject: "Synthetic", body: { contentType: "text", content: "Synthetic read" }, from: { emailAddress: { address: "from@example.test" } } };
     return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(data)) };
   });
   const observe = vi.fn(async () => undefined);
@@ -305,8 +305,9 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     invalidDefault.rules.push({ operationType: "mail-send", resources: ["*"] });
     expect(() => validatePolicy([invalidDefault], ["approver"], true)).toThrow("policy_invalid");
   });
-  it("draft preparation only reads Drafts through a fixed immutable-ID header and requires explicit read grant", async () => {
+  it.each(["mailbox:self", "mail-folder:drafts"])("resolves Drafts with the %s read grant and an immutable-ID header", async (resource) => {
     const f = fixture();
+    f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-list-folders")!.resources = [resource];
     const prepared = await f.harness.executeTool("mail-prepare-create-draft", { connectionId, draftsFolderId: "drafts", message }, identity);
     expect(prepared).toHaveProperty("data"); expect(f.send).toHaveBeenCalledOnce();
     expect(f.send.mock.calls[0]![0]).toMatchObject({ method: "GET", headers: { prefer: 'IdType="ImmutableId"' } });
@@ -314,6 +315,20 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     f.policy.bindings[0]!.rules = f.policy.bindings[0]!.rules.filter((rule) => rule.operationType !== "mail-list-folders");
     const denied = await f.harness.executeTool("mail-prepare-create-draft", { connectionId, draftsFolderId: "drafts", message }, identity);
     expect(denied).toHaveProperty("error"); expect(f.send).toHaveBeenCalledOnce();
+  });
+  it("prepares a reply with mailbox metadata read and a separate Drafts write grant", async () => {
+    const f = fixture();
+    const rules = f.policy.bindings[0]!.rules;
+    rules.find(rule => rule.operationType === "mail-list-folders")!.resources = ["mailbox:self"];
+    rules.push({ operationType: "mail-create-reply-draft", resources: ["mail-folder:drafts"] });
+    const input = { connectionId, sourceFolderId: "inbox", messageId: "message", draftsFolderId: "drafts", bodyText: "Synthetic reply" };
+    await expect(f.harness.executeTool("mail-prepare-reply-draft", input, identity)).resolves.toMatchObject({
+      data: { state: "pending", operationType: "mail-create-reply-draft", resource: "mail-folder:drafts" },
+    });
+    rules.pop();
+    await expect(f.harness.executeTool("mail-prepare-reply-draft", input, identity)).resolves.toMatchObject({ error: "operation_forbidden" });
+    expect(f.send.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(f.records.size).toBe(1);
   });
   it("real Graph header validation accepts immutable metadata and combined text-body preference", async () => {
     const f = fixture();

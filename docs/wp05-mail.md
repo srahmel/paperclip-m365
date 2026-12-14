@@ -38,11 +38,12 @@ and future company agents under Technical account configuration. The Paperclip
 host must also expose the plugin's mail-read tools to those agents.
 
 Resources are `mail-folder:<exact-case-sensitive-id>` and `mailbox:self`. Listing
-folders and sending require their own mailbox:self policy rules. Folder metadata
-resolution uses mail-list-folders permission on the relevant folder resource;
-message preflight uses mail-get-message. Write permission never implies those
-read permissions. Reply preparation and execution check the source through its
-resource and the resolved Drafts target through its separate resource. All
+folders and sending require their own mailbox:self policy rules. Drafts metadata
+resolution uses the mailbox mail-list-folders rule or an existing rule for the
+exact Drafts folder. Deletion preflight resolves folder metadata with the
+folder-specific mail-list-folders rule. Message preflight uses mail-get-message.
+Reply preparation and execution require read access to the source message and a
+separate write grant on the resolved Drafts target. All
 requests remain under /me; a shared plugin connection is not an Exchange shared
 mailbox feature.
 
