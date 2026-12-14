@@ -178,7 +178,11 @@ export class GraphClient {
       const token = await abortable(this.options.authorize(request, scopes, signal), signal);
       if (typeof token !== "string" || !token || token.length > 32768 || /[\r\n\x00]/.test(token)) throw new Error();
       return token;
-    } catch { throw new GraphError(signal.aborted ? "aborted" : "authority_unavailable"); }
+    } catch (error) {
+      if (signal.aborted) throw new GraphError("aborted");
+      if (error instanceof GraphError && error.code === "key_rate_limited") throw error;
+      throw new GraphError("authority_unavailable");
+    }
   }
 
   async #send(request: GraphRequest, validated: ReturnType<typeof validateRequest>, url: string, signal: AbortSignal, deadline: number, maxBytes: number) {

@@ -329,6 +329,45 @@ describe("ConnectionManager", () => {
     expect(provider.acquireTokenCalls).toBe(0);
   });
 
+  it("keeps its connection and encrypted cache after the host throttles the 31st key lookup", async () => {
+    const store = new MemoryConnectionStore();
+    const provider = new SyntheticProvider({
+      "connection-a": { homeAccountId: "account-a", tenantId: "tenant-a", username: "a@example.test" },
+    });
+    const manager = new ConnectionManager({ store, provider, resolveCacheKey: async () => cacheKey });
+    await manager.createAndSignIn({
+      companyId: "company-a", connectionId: "connection-a", expectedTenantId: "tenant-a",
+      displayName: "Alice", shareable: true,
+    });
+    let remainingKeyLookups = 30;
+    const worker = new ConnectionManager({
+      store,
+      provider,
+      resolveCacheKey: async () => {
+        if (remainingKeyLookups === 0) throw new ConnectionAccessError("key_rate_limited");
+        remainingKeyLookups -= 1;
+        return cacheKey;
+      },
+    });
+    for (let index = 0; index < 30; index++) {
+      await worker.acquireAccessToken("company-a", "connection-a", ["Mail.Read"]);
+    }
+    const before = await worker.getStatus("company-a", "connection-a");
+    const cache = await store.readCache("company-a", "connection-a");
+
+    await expect(worker.acquireAccessToken("company-a", "connection-a", ["Mail.Read"]))
+      .rejects.toMatchObject({ code: "key_rate_limited" });
+    expect(await worker.getStatus("company-a", "connection-a")).toEqual(before);
+    expect(await store.readCache("company-a", "connection-a")).toEqual(cache);
+    expect(provider.acquireTokenCalls).toBe(30);
+
+    remainingKeyLookups = 30;
+    await expect(worker.acquireAccessToken("company-a", "connection-a", ["Mail.Read"]))
+      .resolves.toBe("synthetic-access-token");
+    expect(await worker.getStatus("company-a", "connection-a")).toEqual(before);
+    expect(provider.acquireTokenCalls).toBe(31);
+  });
+
   it.each([
     ["interaction_required", "interaction_required"],
     ["consent_revoked", "consent_revoked"],

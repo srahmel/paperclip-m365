@@ -8,7 +8,7 @@ import { authorizePolicy, immutableJson, privateResult, requireId } from "../gov
 import { agentIdentity } from "../governance/runtime.js";
 import { isTaskMailApprovalMinutes, taskMailApprovalKey } from "../governance/task-mail-settings.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
-import type { ConnectionManager } from "../auth/connection-manager.js";
+import { ConnectionAccessError, type ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
 import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, saveDraft, validateMailId } from "./mail/index.js";
 import { readTaskAttachments } from "./mail/task-attachments.js";
@@ -118,7 +118,12 @@ export class DomainRuntime {
         await this.#check(authority, request);
         const manager = await this.input.manager(authority.identity.companyId);
         await this.#check(authority, request);
-        const token = await manager.acquireAccessToken(authority.identity.companyId, authority.connectionId, [...scopes], signal);
+        const token = await manager.acquireAccessToken(authority.identity.companyId, authority.connectionId, [...scopes], signal).catch(error => {
+          if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") {
+            throw new GraphError("key_rate_limited");
+          }
+          throw error;
+        });
         await this.#configured(companyId, (_hosts, current) => { if (current !== key) throw new GraphError("authority_unavailable"); });
         await this.#check(authority, request);
         if (signal.aborted || this.#closed) throw new GraphError("aborted");

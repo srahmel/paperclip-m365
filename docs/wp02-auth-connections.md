@@ -60,6 +60,11 @@ The authentication registry tracks device-code polling, silent token work, and c
 
 New token use is rejected when the connection is absent, disconnected, blocked, interaction-required, or consent-revoked. A missing cache, missing key, wrong key version, failed authentication tag, malformed cache, or account metadata inconsistency changes the connection to `blocked` before returning an error. Tenant mismatch also blocks connection activation.
 
+Paperclip secret-store throttling returns `key_rate_limited` before Microsoft
+transport. This temporary failure leaves the connection state, generation, and
+encrypted cache intact. A fresh read can succeed when the host limit clears.
+The plugin never automatically repeats a write after this error.
+
 Disconnect atomically persists the disconnected state, increments the generation,
 and clears the encrypted cache, then aborts tracked authentication work. A database
 failure cannot be reported as a successful disconnect. Unknown provider failures

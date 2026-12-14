@@ -227,7 +227,8 @@ export class ConnectionManager {
     try {
       key = await this.#resolveCacheKey(connection.companyId);
       decodeCacheKey(key.value);
-    } catch {
+    } catch (error) {
+      if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw error;
       await this.#block(connection, "key_unavailable");
       throw new ConnectionAccessError("key_unavailable");
     }
@@ -321,7 +322,8 @@ export class ConnectionManager {
     try {
       key = await this.#resolveCacheKey(companyId);
       decodeCacheKey(key.value);
-    } catch {
+    } catch (error) {
+      if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw error;
       await this.#block(connection, "key_unavailable");
       throw new ConnectionAccessError("key_unavailable");
     }

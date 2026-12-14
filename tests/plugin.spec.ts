@@ -1,6 +1,7 @@
 import packageMetadata from "../package.json" with { type: "json" };
 import { describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
+import { JSONRPC_ERROR_CODES, JsonRpcCallError } from "@paperclipai/plugin-sdk/protocol";
 import { ConnectionManager, ConnectionAccessError, MicrosoftAuthError, type ConnectionRecord, type ConnectionStore, type EncryptedCache } from "../src/auth/connection-manager.js";
 import { AuthenticationSessionRegistry } from "../src/auth/auth-session-registry.js";
 import manifest from "../src/manifest.js";
@@ -260,6 +261,11 @@ describe("M365 plugin scaffold", () => {
     await expect(ready()).resolves.toMatchObject({ code: "configuration_invalid" });
     secret.mockRejectedValueOnce(new Error("private secret backend"));
     await expect(ready()).resolves.toMatchObject({ code: "key_unavailable" });
+    secret.mockRejectedValueOnce(new JsonRpcCallError({
+      code: JSONRPC_ERROR_CODES.INTERNAL_ERROR,
+      message: "Rate limit exceeded for secret resolution",
+    }));
+    await expect(ready()).resolves.toMatchObject({ status: "degraded", code: "key_rate_limited" });
     secret.mockResolvedValueOnce("not-a-valid-key");
     await expect(ready()).resolves.toMatchObject({ code: "key_unavailable" });
     vi.spyOn(harness.ctx.db, "query").mockRejectedValueOnce(new Error("private database endpoint"));
@@ -269,6 +275,23 @@ describe("M365 plugin scaffold", () => {
     await expect(harness.performAction("company-readiness", {}, { ...context, actor: { type: "user", userId: "user-without-grant" } })).rejects.toThrow("connection_management_forbidden");
     expect(config).not.toHaveBeenCalled();
     expect(JSON.stringify(harness.logs)).not.toMatch(/private|not-a-valid-key/);
+  });
+
+  it("rejects reactivation on key throttling before changing connection state", async () => {
+    const harness = createTestHarness({ manifest });
+    seedConnectionManagers(harness);
+    const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    vi.spyOn(harness.ctx.config, "get").mockResolvedValue(validConfig);
+    vi.spyOn(harness.ctx.secrets, "resolve").mockRejectedValue(new JsonRpcCallError({
+      code: JSONRPC_ERROR_CODES.INTERNAL_ERROR,
+      message: "Rate limit exceeded for secret resolution",
+    }));
+    await createM365Plugin().definition.setup(harness.ctx);
+
+    await expect(harness.performAction("reactivate", { connectionId: "11111111-1111-4111-8111-111111111111" }, {
+      companyId, actor: { type: "user", userId: "user-a" },
+    })).rejects.toMatchObject({ code: "key_rate_limited" });
+    expect(harness.dbQueries.filter(({ sql }) => /(?:UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([]);
   });
 
   it("validates and stores mail approval minutes for the authorized company", async () => {

@@ -28,7 +28,7 @@ const PUBLIC_ACTION_ERRORS = new Set([
   "authenticated_human_required", "connection_management_forbidden", "authorization_unavailable",
   "connection_id_invalid", "tenant_id_invalid", "display_name_invalid", "operation_id_invalid",
   "connection_not_found", "connection_unavailable", "operation_invalidated", "cache_conflict",
-  "cache_invalid", "consent_revoked", "interaction_required", "key_unavailable", "tenant_mismatch",
+  "cache_invalid", "consent_revoked", "interaction_required", "key_unavailable", "key_rate_limited", "tenant_mismatch",
   "provider_unavailable", "storage_unavailable", "authentication_shutdown", "account_mismatch",
   "authentication_session_not_found", "authentication_session_capacity",
 ]);
@@ -101,9 +101,7 @@ export function createM365Plugin(
         executor: domainRuntime.execute,
         resolveKey: async (companyId) => {
           const config = await ctx.config.get(companyId);
-          const reference = requireSecretRef(config.cacheEncryptionKey);
-          return { value: await ctx.secrets.resolve(reference, { companyId, configPath: "cacheEncryptionKey" }),
-            version: JSON.stringify(reference.version ?? "latest") };
+          return resolveHostCacheKey(ctx, companyId, requireSecretRef(config.cacheEncryptionKey));
         },
       });
       domainRuntime.register();
@@ -245,12 +243,10 @@ async function createRuntimeManager(
   if (prepareSignIn) {
     try {
       signInConfig = await readAuthConfig(ctx, companyId);
-      signInKey = {
-        value: await ctx.secrets.resolve(signInConfig.cacheEncryptionKey, { companyId, configPath: "cacheEncryptionKey" }),
-        version: JSON.stringify(signInConfig.cacheEncryptionKey.version ?? "latest"),
-      };
+      signInKey = await resolveHostCacheKey(ctx, companyId, signInConfig.cacheEncryptionKey);
       decodeCacheKey(signInKey.value);
-    } catch {
+    } catch (error) {
+      if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw error;
       throw new ConnectionAccessError("key_unavailable");
     }
   }
@@ -269,12 +265,22 @@ async function createRuntimeManager(
     resolveCacheKey: async (): Promise<CacheKey> => {
       if (signInKey) return signInKey;
       const { cacheEncryptionKey } = await readAuthConfig(ctx, companyId);
-      return {
-        value: await ctx.secrets.resolve(cacheEncryptionKey, { companyId, configPath: "cacheEncryptionKey" }),
-        version: JSON.stringify(cacheEncryptionKey.version ?? "latest"),
-      };
+      return resolveHostCacheKey(ctx, companyId, cacheEncryptionKey);
     },
   });
+}
+
+async function resolveHostCacheKey(ctx: PluginContext, companyId: string, reference: EnvSecretRefBinding): Promise<CacheKey> {
+  try {
+    const value = await ctx.secrets.resolve(reference, { companyId, configPath: "cacheEncryptionKey" });
+    return { value, version: JSON.stringify(reference.version ?? "latest") };
+  } catch (error) {
+    // The secret RPC returns this fixed host message with a generic internal error code.
+    if (error instanceof Error && error.message === "Rate limit exceeded for secret resolution") {
+      throw new ConnectionAccessError("key_rate_limited");
+    }
+    throw error;
+  }
 }
 
 async function readAuthConfig(ctx: PluginContext, companyId: string) {
@@ -304,10 +310,11 @@ async function companyReadiness(ctx: PluginContext, companyId: string) {
     return { status: "degraded", code: "configuration_invalid", microsoft: "unchecked" };
   }
   try {
-    const secret = await ctx.secrets.resolve(config.cacheEncryptionKey, { companyId, configPath: "cacheEncryptionKey" });
-    decodeCacheKey(secret);
-  } catch {
-    return { status: "degraded", code: "key_unavailable", microsoft: "unchecked" };
+    const key = await resolveHostCacheKey(ctx, companyId, config.cacheEncryptionKey);
+    decodeCacheKey(key.value);
+  } catch (error) {
+    const code = error instanceof ConnectionAccessError && error.code === "key_rate_limited" ? error.code : "key_unavailable";
+    return { status: "degraded", code, microsoft: "unchecked" };
   }
   try {
     await probeDatabase(ctx);

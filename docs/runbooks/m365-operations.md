@@ -39,6 +39,12 @@ Restore the failed database, worker, secret or token dependency using approved
 configuration. If the plugin cannot run, inspect the independent host watcher and
 its external alarm sink. Keep credentials out of reports and logs.
 
+For `key_rate_limited`, allow the host's secret lookup window to clear and
+issue a fresh read. Leave the existing connection and secret in place. If an
+older worker already persisted `blocked/key_unavailable`, check readiness
+first and reconcile pending mail requests before reauthenticating the same
+connection, because reauthentication invalidates the old connection generation.
+
 ## check_capacity
 
 Measure logical row data, physical disk use and lock pressure separately. Review

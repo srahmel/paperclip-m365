@@ -6,7 +6,7 @@ import manifest from "../src/manifest.js";
 import { DomainRuntime } from "../src/domains/runtime.js";
 import type { DomainModule } from "../src/domains/types.js";
 import type { GovernanceService } from "../src/governance/governance-service.js";
-import type { ConnectionManager } from "../src/auth/connection-manager.js";
+import { ConnectionAccessError, type ConnectionManager } from "../src/auth/connection-manager.js";
 import type { ConnectionPolicy, OperationSnapshot } from "../src/governance/types.js";
 import type { HttpRequest } from "../src/graph/types.js";
 
@@ -61,6 +61,22 @@ describe("domain authority boundary", () => {
     const f = fixture(); f.token.mockImplementation(async () => { f.policy.revision++; return "synthetic-token"; });
     expect(await f.harness.executeTool("mail-get-message", { connectionId }, identity)).toHaveProperty("error");
     expect(f.send).not.toHaveBeenCalled();
+  });
+  it("reports key throttling without dispatching or replaying a send", async () => {
+    const f = fixture();
+    f.token.mockRejectedValue(new ConnectionAccessError("key_rate_limited"));
+    await expect(f.harness.executeTool("mail-get-message", { connectionId }, identity))
+      .resolves.toEqual({ error: "key_rate_limited" });
+    await expect(f.runtime.execute(f.snapshot, async () => {}))
+      .resolves.toMatchObject({ state: "failed" });
+    expect(f.token).toHaveBeenCalledTimes(2);
+    expect(f.send).not.toHaveBeenCalled();
+
+    f.token.mockResolvedValue("synthetic-token");
+    await expect(f.harness.executeTool("mail-get-message", { connectionId }, identity))
+      .resolves.toMatchObject({ data: { id: "synthetic" } });
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.send.mock.calls[0]?.[0].method).toBe("GET");
   });
   it("suppresses read contents when policy changes during HTTP", async () => {
     const f = fixture(); f.send.mockImplementation(async () => { f.policy.revision++; return { status: 200, headers: {}, body: Buffer.from('{"secret":"canary"}') }; });
