@@ -242,15 +242,14 @@ export class DomainRuntime {
     if (typeof rawIssueId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(rawIssueId)) throw new GovernanceError("input_invalid");
     const issueId = rawIssueId.toLowerCase();
     const assertTask = async () => {
-      const { companyId, projectId, agentId, runId } = identity;
+      // A host-authenticated follow-up may prepare mail for another open task
+      // owned by the same agent in the same project. Run history is not a grant.
+      const { companyId, projectId, agentId } = identity;
       const issue = await this.input.ctx.issues.get(issueId, companyId);
-      if (!issue || issue.companyId !== companyId || issue.projectId !== projectId || issue.assigneeAgentId !== agentId ||
-        ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("operation_forbidden");
-      const history = await this.input.ctx.issues.summaries.getOrchestration({ issueId, companyId });
-      if (history.companyId !== companyId || history.issueId !== issueId ||
-        !history.runs.some(run => run.id === runId && run.issueId === issueId && run.agentId === agentId && run.status === "running")) {
-        throw new GovernanceError("operation_forbidden");
-      }
+      if (!issue || issue.id !== issueId || issue.companyId !== companyId ||
+        ["done", "cancelled"].includes(issue.status)) throw new GovernanceError("task_unavailable");
+      if (issue.projectId !== projectId) throw new GovernanceError("task_project_mismatch");
+      if (issue.assigneeAgentId !== agentId) throw new GovernanceError("task_assignee_mismatch");
     };
     await assertTask();
     return { issueId, assertTask };
@@ -291,8 +290,7 @@ export class DomainRuntime {
           const context = this.#context({ identity, connectionId, policy, assertCurrent: async () => {} });
           if (tool.name === "mail-save-draft") return { data: await this.#saveTaskDraft(identity, connectionId, policy, params) };
           if (["mail-download-attachment", "mail-prepare-download-attachment"].includes(tool.name)) {
-            // This read is requested by the user through the agent, like other mail reads.
-            // The tool contract forbids autonomous downloads; tool arguments cannot grant access.
+            // Assigned reads inherit the existing message and folder grants.
             const prepared = await module.prepare("mail-prepare-download-attachment", params, context);
             await context.assertCurrent();
             if (!policy.tenantId || !policy.homeAccountId) throw new GovernanceError("connection_unavailable");
@@ -310,14 +308,15 @@ export class DomainRuntime {
           }
           if (tool.name.includes("-prepare-")) {
             let issueId: string | undefined;
+            let assertTask: (() => Promise<void>) | undefined;
             let changeParams = params;
             if (tool.name === "mail-prepare-send" && params.issueAttachmentIds !== undefined && params.issueId === undefined) throw new GovernanceError("input_invalid");
             if (tool.name === "mail-prepare-send-draft" || tool.name === "mail-prepare-send" && params.issueId !== undefined) {
-              issueId = (await this.#taskAuthority(identity, params.issueId)).issueId;
+              authorizePolicy(policy, identity, "mail-send", "mailbox:self");
+              ({ issueId, assertTask } = await this.#taskAuthority(identity, params.issueId));
             }
             if (tool.name === "mail-prepare-send" && issueId) {
               const { issueId: _issueId, issueAttachmentIds, ...mail } = params;
-              if (issueAttachmentIds !== undefined) authorizePolicy(policy, identity, "mail-send", "mailbox:self");
               const files = await readTaskAttachments(this.input.ctx, identity.companyId, issueId, issueAttachmentIds);
               changeParams = files.length ? { ...mail, message: appendMailAttachments(mail.message, files) } : mail;
             }
@@ -325,6 +324,7 @@ export class DomainRuntime {
             if (issueId) await this.#receiptFolder(context, identity, policy);
             const approvalMinutes = issueId ? await this.input.ctx.state.get(taskMailApprovalKey(identity.companyId)) : null;
             await context.assertCurrent();
+            await assertTask?.();
             const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, issueId,
               ttlMs: isTaskMailApprovalMinutes(approvalMinutes) ? approvalMinutes * 60_000 : undefined,
               expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } });
@@ -344,6 +344,7 @@ export class DomainRuntime {
           // Neither arbitrary domain nor provider exception text crosses the tool boundary.
           const code = error instanceof GraphError ? error.code : error instanceof GovernanceError &&
             ["input_invalid", "permission_denied", "operation_forbidden", "operation_invalidated", "agent_unavailable", "connection_unavailable", "payload_too_large",
+              "task_unavailable", "task_project_mismatch", "task_assignee_mismatch",
               "draft_attachment_conflict", "draft_save_unverified", "draft_save_in_progress", "operation_not_found"].includes(error.code) ? error.code : "domain_unavailable";
           return { error: code, ...(error instanceof GraphError && error.diagnostic ? { diagnostic: error.diagnostic } : {}) };
         }

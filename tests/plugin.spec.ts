@@ -209,7 +209,6 @@ describe("M365 plugin scaffold", () => {
       "jobs.schedule",
       "metrics.write",
       "issues.read",
-      "issues.orchestration.read",
       "issues.wakeup",
       "issue.attachments.read",
       "issues.create",

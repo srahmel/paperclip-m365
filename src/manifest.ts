@@ -26,7 +26,6 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     "metrics.write",
     "issues.read",
-    "issues.orchestration.read",
     "issues.wakeup",
     "issue.attachments.read",
     "issues.create",

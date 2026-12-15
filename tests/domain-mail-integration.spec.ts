@@ -91,9 +91,6 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       { operationType: "mail-list-messages", resources: ["mail-folder:sent"] },
     );
     vi.spyOn(ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue);
-    vi.spyOn(ctx.issues.summaries, "getOrchestration").mockResolvedValue({
-      issueId, companyId, runs: [{ id: identity.runId, issueId, agentId, status: "running" }],
-    } as Awaited<ReturnType<typeof ctx.issues.summaries.getOrchestration>>);
     const file = Buffer.from("synthetic PDF");
     const fileId = "77777777-7777-4777-8777-777777777777";
     const fileMeta = { id: fileId, companyId, issueId, originalFilename: "offer.pdf", contentType: "application/pdf",
@@ -159,14 +156,12 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       operationId: operation.id, reservedAt: record.reservedAt!, intentHash: record.mailIntentHash })).resolves.toEqual(expect.any(String));
   });
 
-  it("binds a task approval to the current run, sends once, and wakes the task only after recording the exact Sent Items match", async () => {
+  it("prepares an assigned task from a follow-up without target run history, sends once after approval, and wakes the task only after recording the exact Sent Items match", async () => {
     const f = fixture();
     const { ctx } = f.harness;
     f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:sent"] });
-    vi.spyOn(ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue);
-    const orchestration = vi.spyOn(ctx.issues.summaries, "getOrchestration");
-    const history = { issueId, companyId, runs: [{ id: identity.runId, issueId, agentId, status: "running" }] } as Awaited<ReturnType<typeof ctx.issues.summaries.getOrchestration>>;
-    orchestration.mockResolvedValueOnce({ ...history, runs: [] }).mockResolvedValue(history);
+    const assignedTask = { id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue;
+    const getTask = vi.spyOn(ctx.issues, "get").mockResolvedValue(assignedTask);
     const file = Buffer.from("synthetic task attachment");
     const issueAttachmentId = "77777777-7777-4777-8777-777777777777";
     const sha256 = createHash("sha256").update(file).digest("hex");
@@ -191,7 +186,22 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
         internetMessageHeaders: [{ name: taskMailHeader.toUpperCase(), value: receiptId }] }] } : { id: "sent" };
       return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(data)) };
     });
-    expect(await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity)).toEqual({ error: "operation_forbidden" });
+    const prepare = () => f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message }, identity);
+    for (const [change, error] of [
+      [{ id: agentId }, "task_unavailable"],
+      [{ companyId: agentId }, "task_unavailable"],
+      [{ status: "done" }, "task_unavailable"],
+      [{ status: "cancelled" }, "task_unavailable"],
+      [{ projectId: agentId }, "task_project_mismatch"],
+      [{ assigneeAgentId: null }, "task_assignee_mismatch"],
+    ] as const) {
+      getTask.mockResolvedValueOnce({ ...assignedTask, ...change });
+      expect(await prepare()).toEqual({ error });
+    }
+    getTask.mockResolvedValueOnce(assignedTask).mockResolvedValueOnce({ ...assignedTask, assigneeAgentId: null });
+    expect(await prepare()).toEqual({ error: "task_assignee_mismatch" });
+    expect(f.records.size).toBe(0);
+    expect(postCount).toBe(0);
     const rejectedFile = await f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message, issueAttachmentIds: [identity.runId] }, identity);
     expect(rejectedFile.error).toBeDefined();
     expect(download).not.toHaveBeenCalled();
