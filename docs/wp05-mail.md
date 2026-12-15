@@ -73,6 +73,10 @@ with a message body, not both comment and body, and freezes/rechecks replyTo
 recipients (falling back to from). Create/update results expose an ID only through
 the encrypted private result path; public summaries contain fixed codes only.
 
+## Save an assigned draft
+
+Use `mail-save-draft` with the open target issue ID and authorized Drafts folder ID. Check existing drafts before creating one. Set `createMode` to `new` with a message, or `reply` with the original message ID, source folder ID and body text. Creation needs the matching create grant and Drafts read access. The plugin checks the saved message ID, folder, draft flag and change key. Read back the recipients, content and files. If verification fails, inspect Drafts before retrying. Omit the mode to edit a draft using its current change key. The separate prepare tools retain their pending-operation workflow.
+
 ## Task approval and Sent Items evidence
 
 For a Paperclip task, call `mail-prepare-send` with the assigned target issue UUID. The

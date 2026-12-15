@@ -10,7 +10,7 @@ import { isTaskMailApprovalMinutes, taskMailApprovalKey } from "../governance/ta
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import { ConnectionAccessError, type ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
-import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, saveDraft, validateMailId } from "./mail/index.js";
+import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, saveDraft, validateMailId, verifyCreatedDraft } from "./mail/index.js";
 import { readTaskAttachments } from "./mail/task-attachments.js";
 
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
@@ -255,6 +255,39 @@ export class DomainRuntime {
     return { issueId, assertTask };
   }
 
+  async #createTaskDraft(module: DomainModule, identity: AgentIdentity, connectionId: string, policy: ConnectionPolicy, params: Record<string, unknown>) {
+    const { issueId, createMode, folderId, ...fields } = params;
+    if (createMode !== "new" && createMode !== "reply") throw new GovernanceError("input_invalid");
+    const reply = createMode === "reply";
+    const folder = validateMailId(folderId);
+    const resource = `mail-folder:${folder}`;
+    const operationType = reply ? "mail-create-reply-draft" : "mail-create-draft";
+    authorizePolicy(policy, identity, operationType, resource);
+    authorizePolicy(policy, identity, "mail-get-message", resource);
+    const { assertTask } = await this.#taskAuthority(identity, issueId);
+    const key = JSON.stringify([identity.companyId, connectionId, issueId, createMode, fields.messageId]);
+    if (this.#draftWrites.has(key)) throw new GovernanceError("draft_save_in_progress");
+    this.#draftWrites.add(key);
+    try {
+      const base = { identity, connectionId, policy, assertCurrent: assertTask };
+      const prepared = await module.prepare(reply ? "mail-prepare-reply-draft" : "mail-prepare-create-draft",
+        { ...fields, draftsFolderId: folder }, this.#context(base));
+      if (prepared.operationType !== operationType || prepared.resource !== resource) throw new GovernanceError("operation_forbidden");
+      const snapshot: OperationSnapshot = { schemaVersion: 1, ...identity, connectionId, ...prepared,
+        policyRevision: policy.revision, connectionGeneration: policy.generation,
+        tenantId: policy.tenantId, homeAccountId: policy.homeAccountId,
+        expiresAt: new Date((this.input.now ?? Date.now)() + 120_000).toISOString() };
+      await assertTask();
+      const ctx = this.#context({ ...base, snapshot });
+      const outcome = await module.execute(snapshot, ctx);
+      if (outcome.state === "unknown") throw new GovernanceError("draft_save_unverified");
+      if (outcome.state !== "succeeded") throw new GovernanceError("operation_invalidated");
+      const id = privateResult(outcome.privateResult)?.resourceId;
+      if (!id) throw new GovernanceError("draft_save_unverified");
+      return await verifyCreatedDraft(ctx, folder, id);
+    } finally { this.#draftWrites.delete(key); }
+  }
+
   async #saveTaskDraft(identity: AgentIdentity, connectionId: string, policy: ConnectionPolicy, params: Record<string, unknown>) {
     const resource = `mail-folder:${validateMailId(params.folderId)}`;
     const messageId = validateMailId(params.messageId);
@@ -288,6 +321,9 @@ export class DomainRuntime {
           const policy = await this.input.service().getPolicy(identity.companyId, connectionId);
           this.#guard();
           const context = this.#context({ identity, connectionId, policy, assertCurrent: async () => {} });
+          if (tool.name === "mail-save-draft" && params.createMode !== undefined) {
+            return { data: await this.#createTaskDraft(module, identity, connectionId, policy, params) };
+          }
           if (tool.name === "mail-save-draft") return { data: await this.#saveTaskDraft(identity, connectionId, policy, params) };
           if (["mail-download-attachment", "mail-prepare-download-attachment"].includes(tool.name)) {
             // Assigned reads inherit the existing message and folder grants.

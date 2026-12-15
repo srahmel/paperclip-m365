@@ -326,6 +326,43 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const denied = await f.harness.executeTool("mail-prepare-create-draft", { connectionId, draftsFolderId: "drafts", message }, identity);
     expect(denied).toHaveProperty("error"); expect(f.send).toHaveBeenCalledOnce();
   });
+  it.each(["new", "reply"])("creates one verified unsent %s draft for an assigned task without a send grant", async createMode => {
+    const f = fixture();
+    const rules = f.policy.bindings[0]!.rules;
+    rules.splice(rules.findIndex(rule => rule.operationType === "mail-send"), 1);
+    rules.find(rule => rule.operationType === "mail-get-message")!.resources.push("mail-folder:drafts");
+    rules.push({ operationType: "mail-create-reply-draft", resources: ["mail-folder:drafts"] });
+    const issue = { id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue;
+    const getTask = vi.spyOn(f.harness.ctx.issues, "get").mockResolvedValue(issue);
+    const original = f.send.getMockImplementation()!;
+    f.send.mockImplementation(async request => request.url.includes("/me/messages/created-draft")
+      ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: "created-draft", isDraft: true, parentFolderId: "drafts", changeKey: "v1" })) }
+      : original(request));
+    const input = { issueId, connectionId, folderId: "drafts", createMode, ...(createMode === "new" ? { message } :
+      { sourceFolderId: "inbox", messageId: "message", bodyText: "Synthetic answer" }) };
+    const call = (params = input) => f.harness.executeTool("mail-save-draft", params, identity);
+    expect(await call({ ...input, createMode: "send" })).toEqual({ error: "input_invalid" });
+    getTask.mockResolvedValueOnce({ ...issue, assigneeAgentId: null });
+    expect(await call()).toEqual({ error: "task_assignee_mismatch" });
+    expect(f.send).not.toHaveBeenCalled();
+    expect(await call()).toMatchObject({ data: { id: "created-draft", verified: true, isDraft: true, changeKey: "v1" } });
+    rules.splice(rules.findIndex(rule => rule.operationType === (createMode === "new" ? "mail-create-draft" : "mail-create-reply-draft")), 1);
+    expect(await call()).toEqual({ error: "operation_forbidden" });
+    expect(f.send.mock.calls.filter(([r]) => r.method !== "GET").map(([r]) => new URL(r.url).pathname))
+      .toEqual([createMode === "new" ? "/v1.0/me/messages" : "/v1.0/me/messages/message/createReply"]);
+    expect(f.records.size).toBe(0);
+  });
+
+  it("does not retry or report a verified save if the created message is outside Drafts", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-get-message")!.resources.push("mail-folder:drafts");
+    vi.spyOn(f.harness.ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_progress" } as Issue);
+    const input = { issueId, connectionId, folderId: "drafts", createMode: "new", message };
+    expect(await f.harness.executeTool("mail-save-draft", input, identity)).toEqual({ error: "draft_save_unverified" });
+    expect(f.send.mock.calls.filter(([r]) => r.method !== "GET")).toHaveLength(1);
+    expect(f.records.size).toBe(0);
+  });
+
   it("prepares a reply with mailbox metadata read and a separate Drafts write grant", async () => {
     const f = fixture();
     const rules = f.policy.bindings[0]!.rules;
