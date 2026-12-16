@@ -326,6 +326,9 @@ describe("M365 plugin scaffold", () => {
     const otherCompany = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const context = { companyId, actor: { type: "user" as const, userId: "user-a" } };
     const get = () => harness.performAction("task-mail-approval-settings-get", {}, context);
+    await expect(harness.performAction("task-mail-inbox", { userId: "user-a", companyId }, {
+      ...context, actor: { type: "user", userId: "user-without-grant" },
+    })).rejects.toThrow("connection_management_forbidden");
     const set = (minutes: unknown) => harness.performAction("task-mail-approval-settings-set", { minutes, companyId: otherCompany }, context);
     await expect(get()).resolves.toEqual({ minutes: 10080 });
     for (const invalid of [0, 1.5, "1440", 43201]) await expect(set(invalid)).rejects.toThrow("expiry_invalid");

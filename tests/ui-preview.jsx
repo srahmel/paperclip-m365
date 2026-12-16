@@ -40,6 +40,12 @@ function App() {
   async function action(name, parameters) {
     if (denied) throw new Error("synthetic_permission_denied");
     const taskOperation = { ...operation, state: taskState, issueId, receiptStatus: receipt, sentAt: receipt ? new Date().toISOString() : null };
+    if (name === "task-mail-inbox") {
+      if (companyId !== companyA || taskState !== "pending") return [];
+      const entry = { companyId, issueId, identifier: "TST-21", id: operation.id, snapshotHash: "a".repeat(64), expiresAt,
+        subject: "Synthetische Freigabe", recipient: "test@example.test" };
+      return [entry, { ...entry, id: "88888888-8888-4888-8888-888888888888", subject: "Zweite Mail", recipient: "two@example.test" }];
+    }
     if (name === "task-mail-list") return companyId === companyA ? [
       taskOperation,
       { ...taskOperation, id: "receipt", state: "succeeded", receiptStatus: checkedReceipt.current ? "confirmed" : "unconfirmed" },
@@ -92,7 +98,7 @@ function App() {
     <p role="status">Unternehmen {companyId === companyA ? "A" : "B"}; simulierte Ausführungen: {executions}; Zugriff: {denied ? "verweigert" : "erlaubt"}</p>
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
     <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
-    <SettingsPage key={companyId} context={{ companyId }} /></Fixture.Provider>;
+    <SettingsPage key={companyId} context={{ companyId, companyPrefix: "TST", userId: "synthetic-human" }} /></Fixture.Provider>;
 }
 async function hash(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(byte => byte.toString(16).padStart(2, "0")).join("");

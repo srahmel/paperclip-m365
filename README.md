@@ -17,6 +17,14 @@ recovery requirements. It does
 not perform a real Microsoft sign-in or any Graph mail, calendar, or OneDrive
 operation as part of verification.
 
+### Personal mail approvals
+
+Open **Microsoft 365 → My email approvals** in the plugin settings or follow
+the link on a task's Microsoft 365 card. Each entry opens the task's existing
+review dialog. Only **Send reviewed email now** dispatches a message.
+Paperclip's native Decisions feed and its badge remain separate.
+See [mail approval visibility and host integration](docs/mail-inbox.md).
+
 See [WP02 authentication and account connections](docs/wp02-auth-connections.md)
 and [WP03 permissions and approvals](docs/wp03-governed-operations.md) for configuration,
 security behavior, verification boundaries, and rollback.

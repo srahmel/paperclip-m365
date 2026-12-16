@@ -1,6 +1,6 @@
 {
   "name": "paperclip-plugin-m365",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "Governed Microsoft 365 tools for Paperclip",
   "type": "module",
   "license": "MIT",
@@ -12,6 +12,7 @@
     "dist",
     "migrations",
     "docs/setup.md",
+    "docs/mail-inbox.md",
     "docs/wp02-auth-connections.md",
     "docs/wp03-governed-operations.md",
     "docs/runbooks/m365-operations.md",

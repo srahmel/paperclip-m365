@@ -1,0 +1,95 @@
+# Personal mail approvals
+
+## Current behavior
+
+Open `/<company>/company/settings/instance/plugins/srahmel.m365#m365-inbox`
+or use the link on a task's Microsoft 365 card. The section requires access
+to the host's plugin settings. It shows the first To recipient, subject,
+task, deadline and a short reference. Search narrows the visible count.
+The full preview on the task includes the complete recipients, body and
+attachments. Review the full message before sending.
+
+The authenticated `task-mail-inbox` action reads existing operations in the
+host-selected company. It requires active connection management permission and
+current membership in the connection's approver list. A client cannot supply
+the actor or company. Private, hidden and missing tasks are excluded from
+discovery. The task card and the list share the assignment, project, agent,
+connection generation, policy revision, account, state and expiry checks.
+Only pending operations are included. Distinct messages on one task stay
+separate. No mirror record, task update or follow-up confirmation is created.
+
+The list refreshes every 30 seconds while visible and on returning to the
+page. Expiry also removes entries locally. Labels are reused in memory only
+for an unchanged operation and snapshot in the same company and user session.
+List reads never contact Microsoft. An external Outlook edit can therefore
+leave a candidate in the list until the underlying request is withdrawn or
+expires. Opening its preview checks the current draft and refuses a mismatch.
+The send path checks the draft again. A failed refresh clears cached entries
+and displays an error. Reopening or refreshing never repeats a send.
+
+The link ends in `#m365-mail-<operationId>`. The task panel looks up the
+operation in that task and checks the current snapshot before displaying it.
+Only an explicit send from the preview calls `task-mail-send` with the issue,
+operation and reviewed snapshot hash. The existing atomic reservation protects
+against concurrent sends. Rejecting, closing, opening a link, reading a notice
+or accepting an ordinary Paperclip confirmation cannot call this action.
+
+## Host boundary and upstream proposal
+
+Checked against Paperclip source revision `133ec8feb3`. The plugin SDK exposes
+issue interaction creation, listing and human-attributed responses. It has no
+plugin-owned attention source, cancellation lifecycle or authenticated binding
+between a generic response and a reviewed plugin snapshot. The gateway's
+agent tool context does not convey that binding either. Ordinary confirmations
+for the same task and audience can suppress each other. A synthetic interaction
+would require another decision and could outlive the operation.
+
+In the host, see `packages/plugins/sdk/src/types.ts`,
+`packages/shared/src/constants.ts`, `server/src/services/attention.ts`,
+`server/src/services/attention-source-eligibility.ts` and
+`server/src/services/plugin-capability-validator.ts`. The existing task and
+settings slots cannot contribute to Decisions or its badge. A toolbar or
+overlay would require an additional UI capability and would still lack the
+native filters and counts. No new capabilities are requested.
+
+Propose an upstream plugin attention provider with these requirements.
+
+1. Use a host-authenticated viewer and explicit company, task read access,
+   audience and an opaque key scoped to plugin, company and operation.
+   Include a revision, deadline and typed review link. Keep message content
+   out of events, logs, indexes and shared views.
+2. Resolve a click through the existing authenticated review action. Do not
+   map generic accept, claim, transfer, dismiss or archive to a send. Recheck
+   current permissions, snapshot and draft on review and dispatch.
+3. Project the same eligible set into personal Decisions, authorized Everyone,
+   task index, summary and badge. Count once per operation, once per task in
+   the task index. Respect search, project, agent, date, archive and snooze
+   without changing the unfiltered personal count. Do not expose a personal
+   mail request in Company or Unassigned.
+4. Reconcile from the provider on activation, expiry, revocation, completion,
+   edits and permission changes. Invalidate stale versions and deduplicate
+   events. A disabled or unavailable provider must never permit execution.
+
+Existing human decisions stay in Paperclip. A human-only resolver policy
+controls eligibility to answer. Use an explicit authorized user addressee
+for deterministic personal delivery. Internal questions belong to their
+agent addressee. The host can surface an unavailable agent's request to the
+board. Agent delivery and that fallback are outside this plugin.
+
+## Acceptance checks
+
+| Case | Expected observation |
+| --- | --- |
+| Two requests on one task, repeated polling | Two distinct links, stable references, no extra confirmation |
+| Search, no match, clear | Matching and total counts remain distinct, clearing restores the list |
+| Old link, closed task, changed owner or policy, disabled agent | No actionable preview for the stale operation |
+| Revoked membership or changed company | No residual entries, subjects or review from the previous identity |
+| Expired, rejected, withdrawn, executing, unknown or confirmed | No pending entry or retry |
+| Changed attachment or draft, concurrent clicks | Old hash or draft fails, at most one reservation |
+| Ordinary native decision or agent question | No plugin entry or send, native routing stays intact |
+| Personal, Everyone, Company, Unassigned and archived views | Existing native records and badge remain independent of mail |
+
+Run `npm run verify` and `npm run test:ui`. Use synthetic browser fixtures
+for interaction tests. On an installed host compare read-only task lists,
+the personal mail list, the native attention views, summary and task index.
+Never approve or create a live request to test visibility.

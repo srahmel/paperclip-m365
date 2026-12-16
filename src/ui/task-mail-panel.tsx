@@ -56,7 +56,7 @@ const copy = {
 export function TaskMailPanel({ context }: PluginDetailTabProps) {
   const linkedOperation = useSyncExternalStore(subscribeToMailLink, linkedMailOperation, () => null);
   if (context.entityType !== "issue" || !context.companyId) return null;
-  return <ScopedTaskMail key={`${context.companyId}:${context.entityId}:${linkedOperation ?? ""}`} companyId={context.companyId} issueId={context.entityId} linkedOperation={linkedOperation} />;
+  return <ScopedTaskMail key={JSON.stringify([context.companyId, context.userId, context.entityId, linkedOperation])} companyId={context.companyId} issueId={context.entityId} linkedOperation={linkedOperation} />;
 }
 
 function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: string; issueId: string; linkedOperation: string | null }) {
@@ -181,6 +181,9 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   return <section className="m365-ui" aria-label={t.title}>
     <style>{actionStyles}</style>
     <h3>{t.title}</h3>
+    {rows?.length ? <a href="../company/settings/instance/plugins/srahmel.m365#m365-inbox" style={{ textDecoration: "underline" }}>
+      {t === copy.de ? "Meine Versandfreigaben" : "My email approvals"}
+    </a> : null}
     {error && !showDialog && <p role="alert">{t.error}</p>}
     {rows?.filter(item => !previous(item)).map(item => <article key={item.id}>
       <p>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
@@ -194,7 +197,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
       })}>{t.recheck}</Button>}
       {item.receiptStatus === "unconfirmed" && unmatched === item.id && <p role="status">{t.unmatched}</p>}
       {item.state === "pending" && <>
-        <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
+        <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time> · {item.id.slice(0, 8)}</p>
         <Button disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</Button>
       </>}
     </article>)}

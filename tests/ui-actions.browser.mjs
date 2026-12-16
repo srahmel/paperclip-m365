@@ -70,6 +70,42 @@ async function checkMail(page) {
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Reconciliation must never dispatch a message");
 }
 
+async function checkInbox(page) {
+  const inbox = page.getByRole("region", { name: "Meine Versandfreigaben" });
+  const search = inbox.getByRole("searchbox");
+  await inbox.getByText("Meine Versandfreigaben (2)").waitFor();
+  await search.fill("TWO@");
+  await inbox.getByText("Meine Versandfreigaben (1 / 2)").waitFor();
+  assert.equal(await inbox.getByRole("link").count(), 1);
+  assert.equal(await inbox.getByRole("link").getAttribute("href"), "/TST/issues/TST-21#m365-mail-88888888-8888-4888-8888-888888888888");
+  await search.fill("No match");
+  await inbox.getByText(/Keine Treffer/).waitFor();
+  await search.fill("");
+  const link = inbox.getByRole("link", { name: /Synthetische Freigabe/ });
+  assert.equal(await link.getAttribute("href"), `/TST/issues/TST-21#m365-mail-${operation}`);
+  assert(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await page.getByRole("button", { name: "Zugriff verweigern" }).click();
+  await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
+  await inbox.getByRole("alert").waitFor();
+  assert.equal(await inbox.getByRole("link").count(), 0);
+  await page.getByRole("button", { name: "Zugriff erlauben" }).click();
+  await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
+  await link.waitFor();
+  await link.click();
+  const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
+  await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
+  await review.getByRole("button", { name: "Schließen" }).click();
+  await page.getByRole("link", { name: "Meine Versandfreigaben", exact: true }).click();
+  await page.waitForURL("**/TST/company/settings/instance/plugins/srahmel.m365#m365-inbox");
+  await link.waitFor();
+  await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
+  await inbox.getByText("Keine offenen Versandfreigaben.").waitFor();
+  assert.equal(await inbox.getByRole("link").count(), 0);
+  await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
+  await link.waitFor();
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
+}
+
 async function checkSettings(page) {
   const settings = page.locator(".m365-settings");
   const button = name => settings.getByRole("button", { name, exact: true });
@@ -112,12 +148,26 @@ try {
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       await page.goto(`${origin}/#m365-mail-${operation}`);
       await checkMail(page);
+      await checkInbox(page);
       await checkSettings(page);
       assert.deepEqual(pageErrors, []);
       console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
       await page.close();
     }
   }
+  const expiry = await browser.newPage();
+  await expiry.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await expiry.clock.install();
+  await expiry.goto(`${origin}/#m365-mail-${operation}`);
+  const inbox = expiry.locator("#m365-inbox");
+  await inbox.getByText("Meine Versandfreigaben (2)").waitFor({ state: "attached" });
+  await expiry.getByRole("dialog").waitFor();
+  await expiry.clock.fastForward(901_000);
+  await expiry.getByRole("dialog").waitFor({ state: "detached" });
+  await inbox.getByText("Keine offenen Versandfreigaben.").waitFor();
+  assert.equal(await inbox.getByRole("link").count(), 0);
+  assert(await expiry.getByText(/simulierte Ausführungen: 0/).isVisible());
+  await expiry.close();
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

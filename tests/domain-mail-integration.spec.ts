@@ -83,6 +83,56 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
+  it("projects authorized pending operations without dispatch, hidden tasks, history or cached authority", async () => {
+    const f = fixture();
+    const { ctx } = f.harness;
+    const human = { companyId, actor: { type: "user" as const, userId: "approver" } };
+    const task = { id: issueId, identifier: "TST-21", companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue;
+    const getIssue = vi.spyOn(ctx.issues, "get").mockResolvedValue(task);
+    for (const subject of ["A", "B"]) {
+      const prepared = await createMailModule().prepare("mail-prepare-send", { connectionId, message: { ...message, subject } },
+        { assertCurrent: async () => {} } as Parameters<ReturnType<typeof createMailModule>["prepare"]>[2]);
+      await f.service.prepare({ identity, connectionId, ...prepared, issueId });
+    }
+    let reason: string | null = null;
+    vi.spyOn(ctx.db, "query").mockImplementation(async (sql, args) => {
+      expect(args?.[0]).toBe(companyId);
+      expect(args?.at(-1)).toBe("approver");
+      expect(sql).toContain("policy_approver_user_ids ?");
+      if (sql.includes("SELECT DISTINCT")) return [{ issueId }];
+      return [...f.records.values()].map(({ id, state, expiresAt, snapshotHash }) => ({
+        companyId, id, issueId, expiresAt, state, snapshotHash, reason, sentAt: null,
+      }));
+    });
+    const write = vi.spyOn(ctx.db, "execute");
+    registerTaskMail({ ctx, governance: f.service, runtime: f.runtime, registerAction: ctx.actions.register,
+      authorizeHuman: async () => ({ companyId, userId: "approver" }), track: work => work() });
+    const read = (known = {}) => f.harness.performAction<Array<{ id: string; subject?: string; snapshotHash: string }>>(
+      "task-mail-inbox", { known, companyId: "other", userId: "other" }, human);
+    const entries = await read();
+    expect(entries.map(row => row.subject).sort()).toEqual(["A", "B"]);
+    expect(entries[0]).toMatchObject({ identifier: "TST-21", recipient: "to@example.test" });
+    expect(JSON.stringify(entries)).not.toMatch(/Synthetic frozen body|bcc@example|contentBytes|attachmentHashes/);
+    const cache = Object.fromEntries(entries.map(row => [row.id, row.snapshotHash]));
+    expect((await read(cache)).every(row => row.subject === undefined)).toBe(true);
+    for (const hidden of [{ visibility: "private" }, { privacyRootIssueId: issueId }, { hiddenAt: new Date() }, { companyId: "other" }]) {
+      getIssue.mockResolvedValueOnce({ ...task, ...hidden } as Issue);
+      expect(await read(cache)).toEqual([]);
+    }
+    for (reason of ["expired", "closed", "stale", "assignment", "unavailable"]) expect(await read(cache)).toEqual([]);
+    reason = null;
+    vi.mocked(ctx.agents.get).mockResolvedValueOnce(null);
+    expect(await read(cache)).toEqual([]);
+    const first = f.records.get(entries[0]!.id)!;
+    for (const state of ["invalidated", "rejected", "expired", "executing", "succeeded", "unknown", "failed"] as const) {
+      first.state = state;
+      expect((await read(cache)).map(row => row.id)).toEqual([entries[1]!.id]);
+    }
+    f.policy.approverUserIds = ["someone-else"];
+    expect(await read()).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
   it("reuses equivalent requests without extending expiry, blocks completed sends and keeps real changes distinct", async () => {
     const f = fixture();
     const prepare = async (extra: object) => {

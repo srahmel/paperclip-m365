@@ -67,11 +67,9 @@ export function registerTaskMail(input: {
     await ctx.state.set(taskMailApprovalKey(companyId), minutes);
     return { minutes };
   });
-  register("task-mail-list", async (params, context) => {
-    const { companyId, userId } = await input.authorizeHuman(context);
-    const issueId = uuid(params.issueId);
-    const issue = await getIssue(companyId, issueId);
-    const rows = await ctx.db.query<{ id: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null }>(`SELECT
+  async function taskRows(issue: Awaited<ReturnType<typeof getIssue>>, userId: string, pendingOnly = false) {
+    const { companyId, id: issueId } = issue;
+    const rows = await ctx.db.query<{ id: string; snapshotHash: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null }>(`SELECT
       o.id, o.company_id AS "companyId", o.issue_id AS "issueId", o.state, o.snapshot_hash AS "snapshotHash",
       CASE WHEN o.state <> 'pending' THEN NULL
         WHEN o.expires_at<=now() THEN 'expired'
@@ -84,8 +82,12 @@ export function registerTaskMail(input: {
         ELSE NULL END AS reason,
       o.expires_at AS "expiresAt", o.mail_receipt_status AS "receiptStatus", o.mail_sent_at AS "sentAt"
       FROM ${operations} AS o LEFT JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
-      WHERE o.company_id=$1 AND o.issue_id=$2
-      ORDER BY (o.state='pending' AND o.expires_at>now()) DESC, o.created_at DESC, o.id LIMIT 100`,
+      WHERE o.company_id=$1 AND o.issue_id=$2 AND o.operation_type='mail-send'
+        AND c.policy_approver_user_ids ? $6::text
+        AND (o.state='pending' OR o.id IN (SELECT id FROM ${operations}
+          WHERE company_id=$1 AND issue_id=$2 AND state<>'pending' ORDER BY created_at DESC,id LIMIT 100))
+        ${pendingOnly ? "AND o.state='pending' AND o.expires_at>now()" : ""}
+      ORDER BY (o.state='pending' AND o.expires_at>now()) DESC, o.created_at DESC, o.id`,
     [companyId, issueId, ["done", "cancelled"].includes(issue.status), issue.assigneeAgentId, issue.projectId, userId]);
     const agent = issue.assigneeAgentId && rows.some(row => row.state === "pending" && !row.reason)
       ? await ctx.agents.get(issue.assigneeAgentId, companyId) : null;
@@ -96,6 +98,50 @@ export function registerTaskMail(input: {
         expiresAt: new Date(row.expiresAt).toISOString(), sentAt: row.sentAt && new Date(row.sentAt).toISOString(),
         actionable: row.state === "pending" && !reason };
     });
+  }
+  register("task-mail-list", async (params, context) => {
+    const { companyId, userId } = await input.authorizeHuman(context);
+    return taskRows(await getIssue(companyId, uuid(params.issueId)), userId);
+  });
+  register("task-mail-inbox", async (params, context) => {
+    const human = await input.authorizeHuman(context);
+    const { companyId, userId } = human;
+    // Discover only this viewer's pending tasks. Never mirror decisions into another store.
+    const tasks = await ctx.db.query<{ issueId: string }>(`SELECT DISTINCT o.issue_id AS "issueId"
+      FROM ${operations} AS o JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
+      WHERE o.company_id=$1 AND o.operation_type='mail-send' AND o.issue_id IS NOT NULL
+        AND o.state='pending' AND o.expires_at>now() AND c.status='connected'
+        AND c.policy_approver_user_ids ? $2::text`, [companyId, userId]);
+    const entries = [];
+    for (const { issueId } of tasks) {
+      const issue = await ctx.issues.get(issueId, companyId);
+      if (!issue || issue.id !== issueId || issue.companyId !== companyId ||
+          issue.visibility === "private" || issue.privacyRootIssueId || issue.hiddenAt) continue;
+      for (const row of await taskRows(issue, userId, true)) {
+        if (!row.actionable) continue;
+        const entry = { companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
+          expiresAt: row.expiresAt, snapshotHash: row.snapshotHash };
+        // A cache hint can only omit a label. It never grants access or authorizes a decision.
+        if (params.known && typeof params.known === "object" &&
+            (params.known as Record<string, unknown>)[row.id] === row.snapshotHash) {
+          entries.push(entry);
+          continue;
+        }
+        try {
+          const preview = await input.governance.preview({ ...human, issueId, operationId: row.id });
+          if (preview.operation.state !== "pending" || preview.snapshotHash !== row.snapshotHash ||
+              preview.snapshot.operationType !== "mail-send") continue;
+          const { message } = preview.snapshot.payload as { message: { subject: string; toRecipients?: Array<string | { emailAddress: { address: string } }> } };
+          const first = message.toRecipients?.[0];
+          entries.push({ ...entry, subject: message.subject.slice(0, 256),
+            recipient: typeof first === "string" ? first : first?.emailAddress.address ?? "" });
+        } catch (error) {
+          if (!(error instanceof GovernanceError) || !["operation_not_found", "operation_invalidated", "operation_expired",
+            "approval_forbidden", "operation_forbidden", "agent_unavailable", "connection_unavailable"].includes(error.code)) throw error;
+        }
+      }
+    }
+    return entries.sort((a, b) => a.expiresAt.localeCompare(b.expiresAt) || a.id.localeCompare(b.id));
   });
   register("task-mail-verify-draft", async (params, context) => {
     const human = await input.authorizeHuman(context);

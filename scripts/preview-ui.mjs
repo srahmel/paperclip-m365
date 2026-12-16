@@ -49,9 +49,9 @@ export async function startUiPreview(port = 3199) {
       ]));
       return;
     }
-    if (request.method !== "GET" || !["/", "/preview.js"].includes(url.pathname)) { response.writeHead(404); response.end(); return; }
-    response.setHeader("Content-Type", url.pathname === "/" ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8");
-    response.end(url.pathname === "/" ? html : outputFiles[0].text);
+    if (request.method !== "GET" || !["/", "/TST/issues/TST-21", "/TST/company/settings/instance/plugins/srahmel.m365", "/preview.js"].includes(url.pathname)) { response.writeHead(404); response.end(); return; }
+    response.setHeader("Content-Type", url.pathname === "/preview.js" ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8");
+    response.end(url.pathname === "/preview.js" ? outputFiles[0].text : html);
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
