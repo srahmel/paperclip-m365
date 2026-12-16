@@ -115,6 +115,26 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     expect(JSON.stringify(entries)).not.toMatch(/Synthetic frozen body|bcc@example|contentBytes|attachmentHashes/);
     const cache = Object.fromEntries(entries.map(row => [row.id, row.snapshotHash]));
     expect((await read(cache)).every(row => row.subject === undefined)).toBe(true);
+    const preview = vi.spyOn(f.service, "preview");
+    const agentError = { id: agentId, companyId, status: "error" } as Agent;
+    vi.mocked(ctx.agents.get).mockResolvedValueOnce(agentError);
+    const blocked = await read(cache);
+    expect(blocked).toHaveLength(2);
+    expect(blocked.map(row => row.id)).toEqual(entries.map(row => row.id));
+    for (const row of blocked) {
+      expect(row).toMatchObject({ waitingForAgent: true, identifier: "TST-21" });
+      expect(Object.keys(row).sort()).toEqual(["companyId", "expiresAt", "id", "identifier", "issueId", "waitingForAgent"]);
+    }
+    vi.mocked(ctx.agents.get).mockResolvedValueOnce(agentError);
+    const taskRows = await f.harness.performAction<Array<{ state: string; actionable: boolean }>>("task-mail-list", { issueId }, human);
+    expect(taskRows).toHaveLength(2);
+    expect(taskRows.every(row => row.state === "waiting_for_agent" && !row.actionable)).toBe(true);
+    for (const status of ["paused", "terminated", "pending_approval"]) {
+      vi.mocked(ctx.agents.get).mockResolvedValueOnce({ ...agentError, status } as Agent);
+      expect(await read(cache)).toEqual([]);
+    }
+    expect(preview).not.toHaveBeenCalled();
+    expect((await read()).map(row => row.subject).sort()).toEqual(["A", "B"]);
     for (const hidden of [{ visibility: "private" }, { privacyRootIssueId: issueId }, { hiddenAt: new Date() }, { companyId: "other" }]) {
       getIssue.mockResolvedValueOnce({ ...task, ...hidden } as Issue);
       expect(await read(cache)).toEqual([]);

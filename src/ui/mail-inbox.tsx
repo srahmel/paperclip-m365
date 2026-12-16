@@ -5,7 +5,7 @@ import { Button } from "./action-controls.js";
 
 type Entry = {
   id: string; companyId: string; issueId: string; identifier: string; expiresAt: string;
-  snapshotHash: string; subject: string; recipient: string;
+  snapshotHash?: string; subject?: string; recipient?: string; waitingForAgent?: boolean;
 };
 
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -16,6 +16,8 @@ const copy = {
     error: "Versandfreigaben konnten nicht geladen werden.", noMatch: "Keine Treffer. Prüfe den Suchbegriff.",
     note: "Öffne die Vorschau auf der Aufgabe. Erst „Geprüfte Mail jetzt senden“ löst den Versand aus.",
     subject: "Ohne Betreff", to: "Erster Empfänger",
+    blocked: "Wartet auf den zuständigen Agenten", task: "Aufgabe öffnen",
+    reason: "Der Agent hat einen Fehler gemeldet. Die Freigabe wird wieder verfügbar, sobald der Agent weiterarbeiten kann.",
   },
   en: {
     title: "My email approvals", refresh: "Refresh list", empty: "No pending email approvals.",
@@ -23,6 +25,8 @@ const copy = {
     error: "Could not load email approvals.", noMatch: "No matches. Check your search.",
     note: "Open the preview on the task. Only “Send reviewed email now” sends the message.",
     subject: "No subject", to: "First recipient",
+    blocked: "Waiting for the assigned agent", task: "Open task",
+    reason: "The agent encountered an error. Review will be available again once the agent can resume.",
   },
 };
 
@@ -47,14 +51,21 @@ export function MailInbox({ companyId, prefix, locale }: { companyId: string; pr
       if (loading || document.hidden) return;
       loading = true;
       try {
-        const result = await list({ known: Object.fromEntries([...known].map(([id, row]) => [id, row.snapshotHash])) }) as Entry[];
+        const result = await list({ known: Object.fromEntries([...known].filter(([, row]) => !row.waitingForAgent).map(([id, row]) => [id, row.snapshotHash])) }) as Entry[];
         if (!active) return;
         if (!Array.isArray(result)) throw new Error("invalid_list");
         const next = new Map<string, Entry>();
         for (const row of result) {
           if (row.companyId !== companyId || !uuid.test(row.issueId) || !uuid.test(row.id) ||
-              !/^[a-f\d]{64}$/.test(row.snapshotHash) || !Number.isFinite(Date.parse(row.expiresAt))) throw new Error("scope_mismatch");
+              !Number.isFinite(Date.parse(row.expiresAt))) throw new Error("scope_mismatch");
           if (Date.parse(row.expiresAt) <= Date.now()) continue;
+          if (row.waitingForAgent === true) {
+            // Drop previously cached mail labels on loss of availability, including the snapshot hint.
+            const { id, companyId, issueId, identifier, expiresAt } = row;
+            next.set(id, { id, companyId, issueId, identifier, expiresAt, waitingForAgent: true });
+            continue;
+          }
+          if (!row.snapshotHash || !/^[a-f\d]{64}$/.test(row.snapshotHash)) throw new Error("scope_mismatch");
           const cached = known.get(row.id);
           const entry = cached?.snapshotHash === row.snapshotHash && cached.issueId === row.issueId ? { ...cached, ...row } : row;
           if (typeof entry.subject !== "string" || typeof entry.recipient !== "string") throw new Error("incomplete_label");
@@ -87,7 +98,7 @@ export function MailInbox({ companyId, prefix, locale }: { companyId: string; pr
   }, [rows]);
 
   const filter = query.trim().toLocaleLowerCase();
-  const visible = rows?.filter(row => [row.identifier, row.subject, row.recipient].some(value => value.toLocaleLowerCase().includes(filter)));
+  const visible = rows?.filter(row => [row.identifier, row.subject, row.recipient, row.id.slice(0, 8)].some(value => value?.toLocaleLowerCase().includes(filter)));
   const base = prefix && /^[\w-]+$/.test(prefix) ? "/" + prefix : "";
   return <section ref={section} id="m365-inbox" className="m365-section" aria-label={t.title}>
     <div className="m365-actions" style={{ justifyContent: "space-between" }}>
@@ -100,12 +111,16 @@ export function MailInbox({ companyId, prefix, locale }: { companyId: string; pr
       {visible?.length === 0 && <p role="status">{t.noMatch}</p>}
       {visible?.map(row => <article key={row.id} className="m365-actions" style={{ justifyContent: "space-between", borderTop: "1px solid var(--border, #bbb)", paddingTop: 16 }}>
         <div style={{ flex: "1 1 17rem", overflowWrap: "anywhere" }}>
-          <strong>{row.identifier} · <bdi>{row.subject || t.subject}</bdi></strong>
+          <strong>{row.identifier} · <bdi>{row.waitingForAgent ? t.blocked : row.subject || t.subject}</bdi></strong>
+          {row.waitingForAgent && <p>{t.reason}</p>}
           {row.recipient && <p>{t.to} <bdi>{row.recipient}</bdi></p>}
           <p className="m365-hint">{t.until} <time dateTime={row.expiresAt}>{new Date(row.expiresAt).toLocaleString(locale)}</time> · {row.id.slice(0, 8)}</p>
         </div>
-        <a className="m365-button" href={`${base}/issues/${encodeURIComponent(row.identifier)}#m365-mail-${row.id}`}
-          aria-label={`${t.review} · ${row.identifier} · ${row.subject || t.subject} · ${row.id.slice(0, 8)}`}>{t.review}</a>
+        {row.waitingForAgent
+          ? <a className="m365-button" href={`${base}/issues/${encodeURIComponent(row.identifier)}`}
+              aria-label={`${t.task} · ${row.identifier} · ${row.id.slice(0, 8)}`}>{t.task}</a>
+          : <a className="m365-button" href={`${base}/issues/${encodeURIComponent(row.identifier)}#m365-mail-${row.id}`}
+              aria-label={`${t.review} · ${row.identifier} · ${row.subject || t.subject} · ${row.id.slice(0, 8)}`}>{t.review}</a>}
       </article>)}
     </>}
   </section>;

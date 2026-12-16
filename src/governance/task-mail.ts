@@ -91,8 +91,14 @@ export function registerTaskMail(input: {
     [companyId, issueId, ["done", "cancelled"].includes(issue.status), issue.assigneeAgentId, issue.projectId, userId]);
     const agent = issue.assigneeAgentId && rows.some(row => row.state === "pending" && !row.reason)
       ? await ctx.agents.get(issue.assigneeAgentId, companyId) : null;
-    const available = agent && agent.id === issue.assigneeAgentId && agent.companyId === companyId && ["idle", "running"].includes(agent.status);
+    const assigned = agent && agent.id === issue.assigneeAgentId && agent.companyId === companyId;
+    const available = assigned && ["idle", "running"].includes(agent.status);
     return rows.map(row => {
+      // A runner failure is temporary. Keep the card visible without granting preview or execution.
+      if (row.state === "pending" && !row.reason && assigned && agent.status === "error") {
+        return { ...row, state: "waiting_for_agent", actionable: false,
+          expiresAt: new Date(row.expiresAt).toISOString(), sentAt: null };
+      }
       const reason = row.reason ?? (row.state === "pending" && !available ? "unavailable" : null);
       return { ...row, reason, state: reason === "expired" ? "expired" : reason ? "invalidated" : row.state,
         expiresAt: new Date(row.expiresAt).toISOString(), sentAt: row.sentAt && new Date(row.sentAt).toISOString(),
@@ -118,6 +124,11 @@ export function registerTaskMail(input: {
       if (!issue || issue.id !== issueId || issue.companyId !== companyId ||
           issue.visibility === "private" || issue.privacyRootIssueId || issue.hiddenAt) continue;
       for (const row of await taskRows(issue, userId, true)) {
+        if (row.state === "waiting_for_agent") {
+          entries.push({ companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
+            expiresAt: row.expiresAt, waitingForAgent: true });
+          continue;
+        }
         if (!row.actionable) continue;
         const entry = { companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
           expiresAt: row.expiresAt, snapshotHash: row.snapshotHash };

@@ -18,6 +18,13 @@ connection generation, policy revision, account, state and expiry checks.
 Only pending operations are included. Distinct messages on one task stay
 separate. No mirror record, task update or follow-up confirmation is created.
 
+If the assigned agent reports a runtime error, the task and personal list
+show a waiting notice for each otherwise eligible pending request. It links
+to the task without opening a preview. The list drops cached mail labels and
+discloses no recipients or subject while waiting. Review becomes available
+again after recovery only if all current checks pass. Paused, terminated,
+missing or unauthorized agents do not qualify for this notice.
+
 The list refreshes every 30 seconds while visible and on returning to the
 page. Expiry also removes entries locally. Labels are reused in memory only
 for an unchanged operation and snapshot in the same company and user session.

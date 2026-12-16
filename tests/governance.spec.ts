@@ -47,6 +47,14 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
     },
     async reserve(input) {
       const record = operations.get(input.operationId);
+      if (input.taskApproval) {
+        if (!live(record) || record!.companyId !== input.companyId || record!.state !== "pending" || record!.snapshotHash !== input.snapshotHash ||
+            record!.issueId !== input.taskApproval.issueId || record!.operationType !== "mail-send" || !policy.approverUserIds.includes(input.taskApproval.userId)) return false;
+        audit(); record!.state = "executing"; record!.decisionUserId = input.taskApproval.userId; record!.decidedAt = now.toISOString();
+        record!.executorNonce = input.executorNonce; record!.reservedAt = now.toISOString();
+        record!.audit.push({ state: "approved", actorId: input.taskApproval.userId, at: now.toISOString(), correlationId: input.correlationId },
+          { state: "executing", actorId: "executor", at: now.toISOString(), correlationId: input.correlationId }); return true;
+      }
       if (!live(record) || record!.companyId !== input.companyId || record!.state !== "approved" || record!.snapshotHash !== input.snapshotHash || !policy.approverUserIds.includes(record!.decisionUserId!)) return false;
       audit(); record!.state = "executing"; record!.executorNonce = input.executorNonce; record!.reservedAt = now.toISOString();
       record!.audit.push({ state: "executing", actorId: "executor", at: now.toISOString(), correlationId: input.correlationId }); return true;
@@ -344,6 +352,23 @@ describe("GovernanceService", () => {
     await expect(preview()).resolves.toMatchObject({ operation: { state: "pending" } });
     f.setNow("2026-12-19T12:00:00Z");
     await expect(preview()).rejects.toThrow("operation_expired");
+  });
+
+  it("executes task mail once through inline approval without reopening repeated attempts", async () => {
+    const executor = vi.fn(async (_snapshot, assertCurrent) => { await assertCurrent(); return { state: "succeeded" as const, result: null }; });
+    const assertIssue = vi.fn(async (_agentId: string, _projectId: string | null) => undefined);
+    const f = fixture(executor); const issueId = "issue-a";
+    const taskRequest = { ...request, issueId, payload: { version: 1, message: request.payload, attachmentHashes: [] } };
+    const op = await f.service.prepare(taskRequest);
+    await expect(f.service.decide({ companyId: identity.companyId, operationId: op.id, userId: "user-a", snapshotHash: op.snapshotHash, approve: true, issueId })).rejects.toThrow("operation_not_found");
+    await expect(f.service.execute({ companyId: identity.companyId, operationId: op.id,
+      taskApproval: { issueId, userId: "user-a", snapshotHash: op.snapshotHash, assertIssue } })).resolves.toMatchObject({ state: "succeeded" });
+    expect(f.operations.get(op.id)?.audit.map(entry => entry.state)).toEqual(["pending", "approved", "executing", "succeeded"]);
+    expect(executor).toHaveBeenCalledOnce(); expect(assertIssue).toHaveBeenCalledTimes(2);
+    await expect(f.service.execute({ companyId: identity.companyId, operationId: op.id,
+      taskApproval: { issueId, userId: "user-a", snapshotHash: op.snapshotHash, assertIssue } })).rejects.toThrow("operation_state_invalid");
+    await expect(f.service.prepare(taskRequest)).rejects.toThrow("operation_invalidated");
+    expect(f.operations.size).toBe(1);
   });
 
   it("rejects self-approval and execution even if a colliding agent ID is listed as a live human approver", async () => {

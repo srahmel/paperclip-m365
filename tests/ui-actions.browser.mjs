@@ -84,6 +84,15 @@ async function checkInbox(page) {
   const link = inbox.getByRole("link", { name: /Synthetische Freigabe/ });
   assert.equal(await link.getAttribute("href"), `/TST/issues/TST-21#m365-mail-${operation}`);
   assert(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await page.getByRole("button", { name: "Agentenstatus wechseln" }).click();
+  await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
+  await inbox.getByText(/Wartet auf den zuständigen Agenten/).waitFor();
+  assert.equal(await inbox.getByRole("link", { name: /Aufgabe öffnen/ }).getAttribute("href"), "/TST/issues/TST-21");
+  assert.equal(await inbox.getByRole("link", { name: /E-Mail prüfen/ }).count(), 0);
+  assert.doesNotMatch(await inbox.innerText(), /Synthetische Freigabe|test@example.test/);
+  await page.getByRole("button", { name: "Agentenstatus wechseln" }).click();
+  await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
+  await link.waitFor();
   await page.getByRole("button", { name: "Zugriff verweigern" }).click();
   await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
   await inbox.getByRole("alert").waitFor();
