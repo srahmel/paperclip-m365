@@ -129,6 +129,9 @@ async function checkSettings(page) {
   await reveal("Versandfreigaben");
   await reveal("Microsoft-App einrichten");
   await reveal("Ausgewähltes Konto verwalten");
+  await button("Microsoft-Anmeldung prüfen").click();
+  await settings.getByText(/Microsoft hat das Lesetoken erneuert/).waitFor();
+  await settings.getByText(/Eine erneute Anmeldung macht bisherige Versandfreigaben ungültig/).waitFor();
   await reveal("Trennen");
   await reveal("Technische Details und Betriebsüberwachung");
   await button("Stand laden").click();

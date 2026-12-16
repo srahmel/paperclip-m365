@@ -165,7 +165,7 @@ export class SqlGovernanceStore implements GovernanceStore {
   async invalidate(input: Parameters<GovernanceStore["invalidate"]>[0]): Promise<boolean> {
     return await this.#execute(`UPDATE ${this.#operations} SET state='invalidated',snapshot_envelope=NULL,
       decision_user_id=$3,decided_at=now(),completed_at=now(),metadata_purge_after=now()+(metadata_purge_after-created_at),
-      audit=audit || jsonb_build_array(jsonb_build_object('state','invalidated','actorId',$3::text,'at',now(),'correlationId',$4::text))
+      audit=audit || jsonb_build_array(jsonb_build_object('state','invalidated','reason','withdrawn','actorId',$3::text,'at',now(),'correlationId',$4::text))
       WHERE company_id=$1 AND id=$2 AND state IN ('pending','approved') AND metadata_purged_at IS NULL
         AND (issue_id IS NULL OR (issue_id=$5::uuid AND snapshot_hash=$6::text))`,
       [input.companyId,input.operationId,input.userId,input.correlationId,input.issueId ?? null,input.snapshotHash ?? null])===1;

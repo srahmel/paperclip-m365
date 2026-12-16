@@ -38,7 +38,7 @@ export interface OperationSnapshot extends AgentIdentity {
 }
 export type OperationState = "pending" | "approved" | "rejected" | "expired" | "invalidated" | "executing" | "succeeded" | "failed" | "unknown";
 export type MailReceiptStatus = "confirmed" | "unconfirmed" | "failed";
-export interface AuditEntry { state: OperationState; actorId: string; at: string; correlationId: string }
+export interface AuditEntry { state: OperationState; actorId: string; at: string; correlationId: string; reason?: "withdrawn" }
 export const resultCodes = ["completed", "created", "updated", "deleted", "accepted", "failed", "unknown"] as const;
 export const resultResourceKinds = ["mail", "calendar", "drive", "none"] as const;
 export const resultErrorCodes = ["permission_denied", "not_found", "conflict", "rate_limited", "provider_unavailable", "validation_failed", "unknown"] as const;

@@ -172,7 +172,8 @@ test("host SQL projects current task authority, expires duplicates and reconcile
   issueStatus = "in_review";
   assert.equal((await list()).actionable, true);
   await sql.unsafe(`UPDATE "${namespace}".operations SET connection_generation=2 WHERE id=$1`, [row.id]);
-  assert.equal((await list()).reason, "stale");
+  assert.equal((await list()).reason, "generation_changed");
+  assert.equal((await list()).actionable, false);
   await sql.unsafe(`UPDATE "${namespace}".operations SET expires_at=now()-interval '1 millisecond' WHERE id=$1`, [row.id]);
   assert.equal((await list()).state, "expired");
   assert.deepEqual(await store.taskMailMatches(companyId, issueId, [row.mailIntentHash], true), []);
@@ -447,6 +448,7 @@ test("controlled invalidation is atomic, isolated and cannot reset executing or 
     assert.equal(await store.invalidate(invalidate(op)),true);
     const saved=(await store.findOperation(companyId,op.id))!;
     assert.equal(saved.state,"invalidated");assert.equal(saved.envelope,null);assert.equal(saved.audit.at(-1)?.actorId,userId);
+    assert.equal(saved.audit.at(-1)?.reason,"withdrawn");
     assert.equal(await store.reserve(reservation(op)),false);
   }
   assert.equal(await store.invalidate(invalidate(running)),false);

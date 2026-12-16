@@ -40,6 +40,36 @@ function fixture(now?: () => number, toolName = "mail-get-message") {
   return { harness, policy, token, send, runtime, module, snapshot, getPolicy };
 }
 describe("domain authority boundary", () => {
+  it.each(["token_temporarily_unavailable", "cache_conflict"])("retries %s once before a read, never before a write", async code => {
+    const f = fixture();
+    f.token.mockRejectedValue(new ConnectionAccessError(code));
+    await expect(f.harness.executeTool("mail-get-message", { connectionId }, identity)).resolves.toMatchObject({ error: code });
+    expect(f.token).toHaveBeenCalledTimes(2);
+    await expect(f.runtime.execute(f.snapshot, async () => {})).resolves.toMatchObject({ state: "failed" });
+    expect(f.token).toHaveBeenCalledTimes(3);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it("rechecks authority before a retry after a competing cache update", async () => {
+    const f = fixture();
+    f.token.mockImplementationOnce(async () => { f.policy.generation++; throw new ConnectionAccessError("cache_conflict"); });
+    expect(await f.harness.executeTool("mail-get-message", { connectionId }, identity)).toHaveProperty("error");
+    expect(f.token).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it("returns a bounded mail read timeout before the default gateway deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      f.send.mockImplementation(async request => new Promise((_resolve, reject) => {
+        request.signal?.addEventListener("abort", () => reject(new Error("cancelled")));
+      }));
+      const read = f.harness.executeTool("mail-get-message", { connectionId }, identity);
+      await vi.advanceTimersByTimeAsync(9_500);
+      expect(await read).toMatchObject({ error: "timeout" });
+      expect(f.send).toHaveBeenCalledOnce();
+      expect(f.send.mock.calls[0]![0].signal?.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
   it("blocks attachment GET downloads outside a human-approved execution reservation", async () => {
     const f = fixture();
     f.module.read = async (_name, _input, ctx) => {

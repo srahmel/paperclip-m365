@@ -84,6 +84,7 @@ describe("governance human runtime boundary", () => {
     expect(await harness.executeTool("connection-get-status", { connectionId }, { ...identity, projectId: "" }))
       .toEqual({ data: { connectionId, status: "connected" } });
     service.getPolicy.mockClear();
+    expect(await harness.executeTool("connection-get-status", {}, identity)).toEqual({ error: "connection_id_required" });
     for (const field of ["companyId", "agentId", "runId", "projectId"]) {
       expect(await harness.executeTool("connection-get-status", { connectionId }, { ...identity, [field]: "malformed" }))
         .toEqual({ error: "input_invalid" });

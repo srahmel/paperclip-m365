@@ -65,6 +65,18 @@ transport. This temporary failure leaves the connection state, generation, and
 encrypted cache intact. A fresh read can succeed when the host limit clears.
 The plugin never automatically repeats a write after this error.
 
+An administrator can choose **Check Microsoft sign-in** on a connected account.
+This explicitly requests a fresh token for the already configured `Mail.Read`
+scope. It returns a fixed status and never returns a token or reads messages.
+Opening the account or checking its ordinary status performs no token refresh.
+The check cannot reauthenticate, change grants, or revive earlier approvals.
+
+Silent refresh preserves the encrypted cache and generation when cancelled,
+when its host invocation expires, or for recognized transient provider errors.
+An expired grant requires interaction. Only an explicit consent error is
+reported as missing consent. A new interactive sign-in invalidates earlier
+approvals, even for the same account. Reconcile open work before starting it.
+
 Disconnect atomically persists the disconnected state, increments the generation,
 and clears the encrypted cache, then aborts tracked authentication work. A database
 failure cannot be reported as a successful disconnect. Unknown provider failures

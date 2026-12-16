@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { GraphClient } from "../graph/client.js";
 import { NodeHttpsTransport } from "../graph/node-http.js";
@@ -16,9 +17,15 @@ import { readTaskAttachments } from "./mail/task-attachments.js";
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
   resource: string; assertCurrent: () => Promise<void>; snapshot?: Readonly<OperationSnapshot> };
 
+type RequestScope = {
+  controller: AbortController;
+  mutationEntered: boolean;
+  mailRead?: { binding: string; token: string };
+};
+
 /** Per-request async authority prevents concurrent agents from sharing a token context. */
 export class DomainRuntime {
-  readonly #scope = new AsyncLocalStorage<{ controller: AbortController; mutationEntered: boolean }>();
+  readonly #scope = new AsyncLocalStorage<RequestScope>();
   readonly #operations = new Set<AbortController>();
   readonly #authority = new AsyncLocalStorage<Authority>();
   readonly #clients = new Map<string, { hosts: string; client: GraphClient }>();
@@ -44,20 +51,20 @@ export class DomainRuntime {
     }
   }
 
-  #run<T>(companyId: string, work: () => Promise<T>): Promise<T> {
+  #run<T>(companyId: string, work: () => Promise<T>, timeoutMs = 120_000): Promise<T> {
     const release = this.#admit(companyId);
-    const scope = { controller: new AbortController(), mutationEntered: false };
+    const scope: RequestScope = { controller: new AbortController(), mutationEntered: false };
     this.#operations.add(scope.controller);
     let timer: ReturnType<typeof setTimeout>;
     let onAbort!: () => void;
     const expired = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(new GraphError(scope.controller.signal.reason === "timeout" ? "timeout" : "aborted", undefined, scope.mutationEntered ? "unknown" : "failed"));
       scope.controller.signal.addEventListener("abort", onAbort, { once: true });
-      timer = setTimeout(() => scope.controller.abort("timeout"), 120_000);
+      timer = setTimeout(() => scope.controller.abort("timeout"), timeoutMs);
     });
     const raw = this.#scope.run(scope, async () => {
       try { this.#guard(); return await work(); }
-      finally { release(); this.#operations.delete(scope.controller); }
+      finally { delete scope.mailRead; release(); this.#operations.delete(scope.controller); }
     });
     // Only the bounded outer race is host-tracked. Uncancellable host calls retain
     // their admission slot until settled, so abandoned raw work never grows unbounded.
@@ -93,7 +100,8 @@ export class DomainRuntime {
       this.#guard();
       const hosts = config.graphDownloadHosts ?? [];
       if (!Array.isArray(hosts) || hosts.length > 32 || hosts.some(h => typeof h !== "string")) throw new GraphError("request_invalid");
-      return work([...hosts], JSON.stringify([...hosts].sort()));
+      const ref = config.cacheEncryptionKey as { type?: string; secretId?: string; version?: unknown } | undefined;
+      return work([...hosts], JSON.stringify([[...hosts].sort(), config.microsoftClientId, ref?.type, ref?.secretId, ref?.version]));
     });
     const tail = result.then(() => undefined, () => undefined);
     this.#configQueues.set(companyId, tail);
@@ -110,23 +118,46 @@ export class DomainRuntime {
     if (old?.hosts === key) return old.client;
     if (!old && this.#clients.size >= 64) throw new GraphError("capacity_exceeded");
     const client = new GraphClient({ http: this.input.http ?? new NodeHttpsTransport(), downloadHosts: hosts,
-      authorize: async (request, scopes, signal) => {
+      authorize: async (request, scopes, signal, forceRefresh) => {
         const authority = this.#authority.getStore();
         if (!authority || request.binding.companyId !== authority.identity.companyId || request.binding.agentId !== authority.identity.agentId ||
             request.binding.projectId !== authority.identity.projectId || request.binding.connectionId !== authority.connectionId) throw new GraphError("authority_unavailable");
         await this.#configured(companyId, (_hosts, current) => { if (current !== key) throw new GraphError("authority_unavailable"); });
         await this.#check(authority, request);
-        const manager = await this.input.manager(authority.identity.companyId);
-        await this.#check(authority, request);
-        const token = await manager.acquireAccessToken(authority.identity.companyId, authority.connectionId, [...scopes], signal).catch(error => {
-          if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") {
-            throw new GraphError("key_rate_limited");
+        const scope = this.#scope.getStore()!;
+        // A multi-step mail read (especially attachment verification) uses one
+        // token within this invocation. Every GET still checks live authority.
+        const binding = request.method === "GET" && scopes.length === 1 && scopes[0] === "Mail.Read"
+          ? JSON.stringify([key, request.binding, authority.identity.runId, authority.policy.revision]) : null;
+        if (forceRefresh || request.method !== "GET") delete scope.mailRead;
+        let token = binding && scope.mailRead?.binding === binding ? scope.mailRead.token : undefined;
+        if (!token) {
+          const manager = await this.input.manager(companyId);
+          for (let attempt = 0; ; attempt++) {
+            await this.#check(authority, request);
+            if (signal.aborted) throw new GraphError("aborted");
+            try {
+              token = await manager.acquireAccessToken(companyId, authority.connectionId, [...scopes], signal, forceRefresh);
+              break;
+            } catch (error) {
+              if (!(error instanceof ConnectionAccessError)) throw error;
+              const { code } = error;
+              if (code === "cache_conflict" || code === "token_temporarily_unavailable") {
+                if (attempt === 0 && request.method === "GET" && !forceRefresh) {
+                  await delay(code === "cache_conflict" ? 25 : 300, undefined, { signal });
+                  continue;
+                }
+                throw new GraphError(code);
+              }
+              if (code === "key_rate_limited" || code === "interaction_required" || code === "consent_revoked") throw new GraphError(code);
+              throw error;
+            }
           }
-          throw error;
-        });
+        }
         await this.#configured(companyId, (_hosts, current) => { if (current !== key) throw new GraphError("authority_unavailable"); });
         await this.#check(authority, request);
         if (signal.aborted || this.#closed) throw new GraphError("aborted");
+        if (binding) scope.mailRead = { binding, token };
         return token;
       },
       emit: event => { void this.input.observe?.(companyId, { kind: "graph", operationType: event.operationType,
@@ -176,7 +207,8 @@ export class DomainRuntime {
           client = await this.#client(base.identity.companyId);
         } catch (error) {
           // No transport was entered; a rejected preflight is a definite failure.
-          if (error instanceof GraphError || (!base.snapshot && error instanceof GovernanceError)) throw error;
+          if (error instanceof GraphError || (error instanceof GovernanceError &&
+            (!base.snapshot || (request.operationType === "mail-list-folders" && request.method === "GET" && error.code === "operation_forbidden")))) throw error;
           throw new GraphError("authority_unavailable");
         }
         this.#guard();
@@ -302,7 +334,7 @@ export class DomainRuntime {
       if (outcome.state !== "succeeded") throw new GovernanceError("operation_invalidated");
       const id = privateResult(outcome.privateResult)?.resourceId;
       if (!id) throw new GovernanceError("draft_save_unverified");
-      return await verifyCreatedDraft(ctx, folder, id);
+      return await verifyCreatedDraft(ctx, folder, id, snapshot.payload);
     } finally { this.#draftWrites.delete(key); }
   }
 
@@ -334,6 +366,7 @@ export class DomainRuntime {
           this.#guard();
           const params = immutableJson(raw) as Record<string, unknown>;
           if (!params || typeof params !== "object" || Array.isArray(params)) throw new GovernanceError("input_invalid");
+          if (params.connectionId === undefined) throw new GovernanceError("connection_id_required");
           requireId(params.connectionId);
           const connectionId = params.connectionId;
           const policy = await this.input.service().getPolicy(identity.companyId, connectionId);
@@ -394,10 +427,10 @@ export class DomainRuntime {
           const data = await module.read(tool.name, params, context);
           await context.assertCurrent();
           return { data };
-        })); } catch (error) {
+        }, ["mail-list-messages", "mail-get-message"].includes(tool.name) ? 9_500 : 120_000)); } catch (error) {
           // Neither arbitrary domain nor provider exception text crosses the tool boundary.
           const code = error instanceof GraphError ? error.code : error instanceof GovernanceError &&
-            ["input_invalid", "permission_denied", "operation_forbidden", "operation_invalidated", "agent_unavailable", "connection_unavailable", "payload_too_large",
+            ["input_invalid", "connection_id_required", "connection_not_found", "key_rate_limited", "permission_denied", "operation_forbidden", "operation_invalidated", "agent_unavailable", "connection_unavailable", "payload_too_large",
               "task_unavailable", "task_project_mismatch", "task_assignee_mismatch",
               "draft_attachment_conflict", "draft_save_unverified", "draft_save_in_progress", "operation_not_found"].includes(error.code) ? error.code : "domain_unavailable";
           return { error: code, ...(error instanceof GraphError && error.diagnostic ? { diagnostic: error.diagnostic } : {}) };

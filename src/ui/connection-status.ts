@@ -1,6 +1,9 @@
 import { resolveLocale } from "../auth/localization.js";
 
 const errors = {
+  scope_unavailable: ["Mail.Read is not configured for this connection. The sign-in check was skipped.", "Mail.Read ist für diese Verbindung nicht eingerichtet. Die Anmeldeprüfung wurde übersprungen."],
+  token_temporarily_unavailable: ["Microsoft is temporarily unavailable. Check again later using the existing sign-in.", "Microsoft ist vorübergehend nicht erreichbar. Prüfe die vorhandene Anmeldung später erneut."],
+  key_rate_limited: ["Wait one minute and check the connection again. Keep the existing sign-in and key.", "Warte eine Minute und prüfe die Verbindung erneut. Behalte die Anmeldung und den vorhandenen Schlüssel bei."],
   account_mismatch: ["Sign in with the original Microsoft account. Use a new connection and separate grants for a different user.", "Melde dich mit dem ursprünglichen Microsoft-Konto an. Verwende für einen anderen Benutzer eine neue Verbindung mit eigenen Freigaben."],
   key_unavailable: ["The cache encryption key is unavailable. Check the configured secret reference.", "Der Cache-Schlüssel ist nicht verfügbar. Prüfe die konfigurierte Secret-Referenz."],
   provider_unavailable: ["Microsoft sign-in could not be completed. Check the app registration and try signing in again.", "Die Microsoft-Anmeldung konnte nicht abgeschlossen werden. Prüfe die App-Registrierung und melde dich erneut an."],

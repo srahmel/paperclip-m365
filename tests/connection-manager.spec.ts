@@ -99,6 +99,27 @@ const cacheKey: CacheKey = {
 };
 
 describe("ConnectionManager", () => {
+  it.each(["temporary", "cancelled", "empty"])("preserves the account, generation and cache on a %s silent refresh", async mode => {
+    const store = new MemoryConnectionStore();
+    const provider = new SyntheticProvider({ "connection-a": { homeAccountId: "account-a", tenantId: "tenant-a", username: "a@example.test" } });
+    const manager = new ConnectionManager({ store, provider, resolveCacheKey: async () => cacheKey });
+    const original = await manager.createAndSignIn({ companyId: "company-a", connectionId: "connection-a",
+      expectedTenantId: "tenant-a", displayName: "Work", shareable: true });
+    const cache = await store.readCache("company-a", "connection-a");
+    const controller = new AbortController();
+    vi.spyOn(provider, "acquireToken").mockImplementationOnce(async () => {
+      if (mode === "cancelled") { controller.abort(); throw new Error("cancelled"); }
+      if (mode === "empty") return { ["accessToken"]: "", serializedCache: "unusable" };
+      throw new ConnectionAccessError("token_temporarily_unavailable");
+    });
+    const read = (signal?: AbortSignal) => manager.acquireAccessToken("company-a", "connection-a", ["Mail.Read"], signal);
+    await expect(read(controller.signal)).rejects.toMatchObject({
+      code: mode === "cancelled" ? "operation_invalidated" : "token_temporarily_unavailable",
+    });
+    expect(await manager.getStatus("company-a", "connection-a")).toEqual(original);
+    expect(await store.readCache("company-a", "connection-a")).toEqual(cache);
+    await expect(read()).resolves.toBe("synthetic-access-token");
+  });
   it("isolates 100 concurrent accounts across five companies through refresh, restart and disconnect", async () => {
     const store = new MemoryConnectionStore();
     const users = Array.from({ length: 100 }, (_, index) => ({

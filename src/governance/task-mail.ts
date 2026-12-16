@@ -2,6 +2,7 @@ import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plu
 import type { DomainRuntime } from "../domains/runtime.js";
 import type { GovernanceService } from "./governance-service.js";
 import { GovernanceError, type MailReceiptStatus, type OperationState } from "./types.js";
+import { readJobInput } from "../host-scope.js";
 import { editTaskMailAttachments } from "../domains/mail/index.js";
 import { listTaskAttachments, readTaskAttachments } from "../domains/mail/task-attachments.js";
 import { MAX_MAIL_ATTACHMENTS } from "../domains/mail/attachment-limits.js";
@@ -71,9 +72,11 @@ export function registerTaskMail(input: {
     const { companyId, id: issueId } = issue;
     const rows = await ctx.db.query<{ id: string; snapshotHash: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null }>(`SELECT
       o.id, o.company_id AS "companyId", o.issue_id AS "issueId", o.state, o.snapshot_hash AS "snapshotHash",
-      CASE WHEN o.state <> 'pending' THEN NULL
+      CASE WHEN o.state='invalidated' AND o.audit -> -1 ->> 'reason'='withdrawn' THEN 'withdrawn'
+        WHEN o.state <> 'pending' THEN NULL
         WHEN o.expires_at<=now() THEN 'expired'
-        WHEN c.id IS NULL OR c.generation<>o.connection_generation OR c.policy_revision<>o.policy_revision
+        WHEN c.generation<>o.connection_generation THEN 'generation_changed'
+        WHEN c.id IS NULL OR c.policy_revision<>o.policy_revision
           OR c.tenant_id IS NULL OR c.tenant_id<>o.tenant_id OR c.home_account_id IS NULL OR c.home_account_id<>o.home_account_id
           OR o.snapshot_envelope IS NULL THEN 'stale'
         WHEN $3::boolean THEN 'closed'
@@ -241,9 +244,9 @@ export function registerTaskMail(input: {
   });
 
   ctx.jobs.register("task-mail-reconcile", () => input.track(async () => {
-    const rows = await ctx.db.query<DueMail>(`SELECT ${receiptColumns}
+    const rows = await readJobInput(() => ctx.db.query<DueMail>(`SELECT ${receiptColumns}
       FROM ${operations} WHERE issue_id IS NOT NULL AND mail_woken_at IS NULL AND state IN ${finishedStates}
-      AND (mail_check_after IS NULL OR mail_check_after <= now()) ORDER BY mail_check_after NULLS FIRST,created_at LIMIT 4`);
+      AND (mail_check_after IS NULL OR mail_check_after <= now()) ORDER BY mail_check_after NULLS FIRST,created_at LIMIT 4`));
     for (const row of rows) {
       try { await reconcile(row); }
       catch { ctx.logger.warn("task_mail_reconcile_deferred"); }

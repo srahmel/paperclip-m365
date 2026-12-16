@@ -31,6 +31,7 @@ type PublicConnection = {
   accountUsername: string | null;
   status: string;
   errorCode: string | null;
+  tokenCheck?: string;
   updatedAt: string;
 };
 
@@ -211,8 +212,16 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
         <label>{t.connectionId}<input name="m365-connection-id" autoComplete="off" spellCheck={false} aria-describedby="m365-connection-help" value={connectionId} onChange={(event) => setConnectionId(event.target.value)} /><span id="m365-connection-help" className="m365-hint">{t.connectionHelp}</span></label></details>
         <div className="m365-actions">
           <Button type="button" onClick={() => run(() => loadStatus({ connectionId }))}>{t.status}</Button>
+          {connection?.status === "connected" && connection.id === connectionId && (
+            <Button type="button" onClick={() => run(() => loadStatus({ connectionId, checkMailToken: true }))}>
+              {locale.startsWith("de") ? "Microsoft-Anmeldung prüfen" : "Check Microsoft sign-in"}
+            </Button>
+          )}
           <Button type="button" disabled={!appReady} onClick={() => begin(() => reactivate({ connectionId }))}>{t.reactivate}</Button>
         </div>
+        <p className="m365-hint">{locale.startsWith("de")
+          ? "Eine erneute Anmeldung macht bisherige Versandfreigaben ungültig. Prüfe offene Vorgänge vorher. Bei einem vorübergehenden Zugriffslimit warte eine Minute und prüfe den Status erneut."
+          : "Signing in again invalidates prior send approvals. Check open requests first. For temporary rate limits, wait one minute and check the status again."}</p>
         <details><summary>{t.disconnect}</summary><p className="m365-hint">{t.disconnectHelp}</p><Button variant="danger" onClick={() => { void disconnectConnection(); }}>{t.disconnect}</Button></details>
       </details>
       {challenge ? (
@@ -224,6 +233,11 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
       ) : null}
       {connection ? <output aria-live="polite">{connection.displayName}: {connection.status}<br />{connection.accountUsername ?? "—"}</output> : null}
       {connection?.errorCode ? <p role="alert">{connectionErrorText(connection.errorCode, locale)}</p> : null}
+      {connection?.tokenCheck && connection.id === connectionId ? (
+        connection.tokenCheck === "ok"
+          ? <p role="status">{locale.startsWith("de") ? "Microsoft hat das Lesetoken erneuert. Es wurden keine Nachrichten abgerufen." : "Microsoft renewed the mail read token. No messages were fetched."}</p>
+          : <p role="alert">{connectionErrorText(connection.tokenCheck, locale)}</p>
+      ) : null}
       </section></details>
       {context.companyId && connectionId ? <details><summary>{locale.startsWith("de") ? "Aktionsfreigaben und Kontoeinrichtung" : "Action approvals and account setup"}</summary><GovernancePanel
         key={`${context.companyId}:${connectionId}`} companyId={context.companyId} connectionId={connectionId} locale={locale}

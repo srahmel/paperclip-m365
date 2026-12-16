@@ -45,6 +45,12 @@ describe("Sent Items evidence", () => {
     expect(f.request.mock.calls[0]![1].query?.$filter).toContain("sentDateTime le 2026-12-01T11:00:00.000Z");
     return result;
   }
+  it("allows clock skew around reservation only with independent matching evidence", async () => {
+    for (const sentDateTime of ["2026-12-01T09:59:34.772Z", "2026-12-01T10:00:03.398Z"]) {
+      expect(await check([[{ ...sent, sentDateTime }]])).toBe(sentDateTime);
+      expect(await check([[{ ...sent, sentDateTime, internetMessageHeaders: [] }]])).toBeNull();
+    }
+  });
   it("only accepts a unique marker or immutable draft ID in a complete bounded search", async () => {
     expect(await check([[], [sent]])).toBe(reserved);
     expect(await check([[{ ...sent, id: "draft-id", internetMessageHeaders: [] }]])).toBe(reserved);
@@ -94,6 +100,21 @@ describe("mail domain closed read contracts", () => {
     expect(result).toMatchObject({ complete: false, continuation: "opaque-next" });
     expect(f.request.mock.calls[0]![1]).toMatchObject({ continuation: "opaque-prev", query: { $filter: "receivedDateTime ge 2026-11-01T00:00:00Z and isRead eq false" } });
     expect(JSON.stringify(result)).not.toContain("private-"); expect(mutations(f)).toHaveLength(0);
+  });
+  it.each([
+    ["2026-12-01T00:00:00+01:00", "2026-11-30T23:00:00Z"],
+    ["2026-12-01T23:30:00.123-03:30", "2026-12-02T03:00:00.123Z"],
+    ["2026-12-01", "2026-12-01T00:00:00Z"],
+  ])("normalizes the received range for %s", async (receivedAfter, utc) => {
+    const f = fixture();
+    f.request.mockResolvedValue({ status: 200, data: { value: [] }, complete: true, requestId: "x" });
+    await module.read("mail-list-messages", { connectionId: "connection", receivedAfter, receivedBefore: "2026-12-03" }, f.ctx);
+    expect(f.request.mock.calls[0]![1].query?.$filter).toBe("receivedDateTime ge " + utc + " and receivedDateTime lt 2026-12-03T00:00:00Z");
+  });
+  it.each(["2026-02-29", "2026-02-30T00:00:00Z", "2026-01-01T00:00:00", "2026-01-01T00:00:00+14:30", "2026-01-01 or true"])("rejects ambiguous or invalid date %s", async receivedAfter => {
+    const f = fixture();
+    await expect(module.read("mail-list-messages", { connectionId: "connection", receivedAfter }, f.ctx)).rejects.toThrow("input_invalid");
+    expect(f.request).not.toHaveBeenCalled();
   });
   it.each([{ companyId: "forged" }, { headers: { Authorization: "forged" } }, { $filter: "true" }, { folderId: "../foreign" }])("rejects untrusted authority/query/path fields", async (patch) => {
     const f = fixture(); await expect(module.read("mail-list-messages", { connectionId: "connection", folderId: "inbox-A", ...patch }, f.ctx)).rejects.toThrow(); expect(f.request).not.toHaveBeenCalled();
@@ -209,6 +230,16 @@ describe("explicitly requested attachment downloads", () => {
     await expect(module.prepare("mail-prepare-download-attachment", { ...input, userRequested: true }, f.ctx)).rejects.toThrow();
     await expect(module.prepare("mail-prepare-download-attachment", { ...input, folderId: "foreign" }, f.ctx)).rejects.toThrow();
     expect(f.download).not.toHaveBeenCalled();
+  });
+  it("preserves a throttled post-download check and withholds the bytes", async () => {
+    const f = attachments();
+    const prepared = await module.prepare("mail-prepare-download-attachment", input, f.ctx);
+    f.download.mockImplementation(async () => {
+      f.request.mockRejectedValue(new GraphError("key_rate_limited"));
+      return Buffer.from("abc");
+    });
+    await expect(module.execute(snapshot(prepared), f.ctx)).rejects.toMatchObject({ code: "key_rate_limited" });
+    expect(f.download).toHaveBeenCalledOnce();
   });
   it("discards bytes when the message changes during download", async () => {
     const f = attachments();

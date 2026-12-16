@@ -83,6 +83,47 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
+  it("acquires one Mail.Read token per logical read and refreshes once on a rejected token", async () => {
+    const f = fixture();
+    const read = () => f.harness.executeTool("mail-get-message", { connectionId, folderId: "inbox", messageId: "message" }, identity);
+    f.send.mockResolvedValueOnce({ status: 401, headers: {}, body: Buffer.alloc(0) });
+    expect(await read()).toHaveProperty("data");
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(f.token.mock.calls.map(args => (args as unknown[])[4])).toEqual([false, true]);
+    expect(await read()).toHaveProperty("data");
+    expect(f.token).toHaveBeenCalledTimes(3);
+  });
+  it.each(["mail-download-attachment", "mail-prepare-download-attachment"])("keeps the full %s check within one silent token acquisition", async name => {
+    const f = fixture();
+    const file = { id: "file", name: "test.txt", contentType: "text/plain", size: 3, isInline: false, "@odata.type": "#microsoft.graph.fileAttachment" };
+    const original = f.send.getMockImplementation()!;
+    f.send.mockImplementation(async request => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/$value")) return { status: 200, headers: {}, body: Buffer.from("abc") };
+      if (pathname.endsWith("/attachments/file")) return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(file)) };
+      return original(request);
+    });
+    const params = { connectionId, folderId: "inbox", messageId: "message", attachmentId: "file" };
+    await expect(f.harness.executeTool(name, params, identity)).resolves.toMatchObject({ data: { attachment: { size: 3, contentBase64: "YWJj" } } });
+    expect(f.token).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledTimes(8);
+    expect(f.send.mock.calls.every(([req]) => req.method === "GET")).toBe(true);
+    expect(f.records.size).toBe(0);
+  });
+  it("does not reuse a read token across authority changes or return partial data", async () => {
+    const f = fixture();
+    const handler = f.send.getMockImplementation()!;
+    f.send.mockImplementationOnce(async request => { f.policy.revision++; return handler(request); });
+    const result = await f.harness.executeTool("mail-get-message", { connectionId, folderId: "inbox", messageId: "message" }, identity);
+    expect(result).toHaveProperty("error");
+    expect(result).not.toHaveProperty("data");
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it("identifies missing connection input without guessing an account", async () => {
+    const f = fixture();
+    expect(await f.harness.executeTool("mail-list-folders", {}, identity)).toEqual({ error: "connection_id_required" });
+    expect(f.token).not.toHaveBeenCalled();
+  });
   it("projects authorized pending operations without dispatch, hidden tasks, history or cached authority", async () => {
     const f = fixture();
     const { ctx } = f.harness;
@@ -249,6 +290,8 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
         ccRecipients: [], bccRecipients: [] });
     });
     const draft = { connectionId, issueId, folderId: "drafts", messageId: "reply" };
+    const folderGrant = f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-list-folders")!;
+    folderGrant.resources = ["mail-folder:drafts"];
     await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v0", bodyText: "New text" }, identity))
       .resolves.toMatchObject({ error: "operation_invalidated" });
     await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v1", bodyText: "New text" }, identity))
@@ -258,6 +301,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     await expect(f.harness.executeTool("mail-save-draft", { ...draft, changeKey: "v3", issueAttachmentId: fileId }, identity))
       .resolves.toMatchObject({ data: { attachmentId: "pdf", changeKey: "v3", verified: true } });
     expect(f.send.mock.calls.filter(([req]) => req.method === "POST")).toHaveLength(1);
+    folderGrant.resources.push("mailbox:self");
     const prepared = await f.harness.executeTool("mail-prepare-send-draft", draft, identity);
     expect(prepared).toHaveProperty("data");
     const operation = prepared.data as unknown as OperationRecord;
@@ -472,7 +516,10 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const issue = { id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue;
     const getTask = vi.spyOn(f.harness.ctx.issues, "get").mockResolvedValue(issue);
     const original = f.send.getMockImplementation()!;
-    f.send.mockImplementation(async request => request.url.includes("/me/messages/created-draft")
+    f.send.mockImplementation(async request => request.url.includes("/me/messages/created-draft/attachments")
+      ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ value: [{ id: "file", name: "synthetic.bin",
+        "@odata.type": "#microsoft.graph.fileAttachment", isInline: false, size: 341 }] })) }
+      : request.url.includes("/me/messages/created-draft")
       ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: "created-draft", isDraft: true, parentFolderId: "drafts", changeKey: "v1" })) }
       : original(request));
     const input = { issueId, connectionId, folderId: "drafts", createMode, ...(createMode === "new" ? { message } :
@@ -487,6 +534,21 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     expect(await call()).toEqual({ error: "operation_forbidden" });
     expect(f.send.mock.calls.filter(([r]) => r.method !== "GET").map(([r]) => new URL(r.url).pathname))
       .toEqual([createMode === "new" ? "/v1.0/me/messages" : "/v1.0/me/messages/message/createReply"]);
+    expect(f.records.size).toBe(0);
+  });
+
+  it("does not prepare a send or recreate a draft when a requested attachment is missing", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-get-message")!.resources.push("mail-folder:drafts");
+    vi.spyOn(f.harness.ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_progress" } as Issue);
+    const original = f.send.getMockImplementation()!;
+    f.send.mockImplementation(async req => req.url.includes("/me/messages/created-draft")
+      ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify(req.url.includes("/attachments") ? { value: [] }
+        : { id: "created-draft", isDraft: true, parentFolderId: "drafts", changeKey: "v1" })) }
+      : original(req));
+    const input = { issueId, connectionId, folderId: "drafts", createMode: "new", message };
+    expect(await f.harness.executeTool("mail-save-draft", input, identity)).toEqual({ error: "draft_save_unverified" });
+    expect(f.send.mock.calls.filter(([r]) => r.method !== "GET")).toHaveLength(1);
     expect(f.records.size).toBe(0);
   });
 

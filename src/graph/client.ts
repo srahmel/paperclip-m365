@@ -6,7 +6,7 @@ import { FILE_LIMIT, GraphError, HttpFailure, JSON_LIMIT, type GraphRequest, typ
 type Continuation = { fingerprint: string; url: string; expires: number; page: number; seen: string[] };
 export interface GraphClientOptions {
   http: HttpTransport;
-  authorize: (request: Readonly<GraphRequest>, scopes: readonly string[], signal: AbortSignal) => Promise<string>;
+  authorize: (request: Readonly<GraphRequest>, scopes: readonly string[], signal: AbortSignal, forceRefresh: boolean) => Promise<string>;
   downloadHosts?: readonly string[];
   now?: () => number; sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   emit?: (signal: GraphSignal) => void;
@@ -173,24 +173,28 @@ export class GraphClient {
     } finally { clearTimeout(timer); this.#active.delete(controller); }
   }
 
-  async #authorize(request: GraphRequest, scopes: string[], signal: AbortSignal) {
+  async #authorize(request: GraphRequest, scopes: string[], signal: AbortSignal, forceRefresh = false) {
     try {
-      const token = await abortable(this.options.authorize(request, scopes, signal), signal);
+      const token = await abortable(this.options.authorize(request, scopes, signal, forceRefresh), signal);
       if (typeof token !== "string" || !token || token.length > 32768 || /[\r\n\x00]/.test(token)) throw new Error();
       return token;
     } catch (error) {
       if (signal.aborted) throw new GraphError("aborted");
-      if (error instanceof GraphError && error.code === "key_rate_limited") throw error;
+      if (error instanceof GraphError && ["key_rate_limited", "token_temporarily_unavailable", "cache_conflict",
+        "interaction_required", "consent_revoked"].includes(error.code)) throw error;
       throw new GraphError("authority_unavailable");
     }
   }
 
   async #send(request: GraphRequest, validated: ReturnType<typeof validateRequest>, url: string, signal: AbortSignal, deadline: number, maxBytes: number) {
     const mutation = request.method !== "GET";
+    let refreshed = false;
+    let forceRefresh = false;
     for (let attempt = 0; attempt < (mutation ? 1 : 3); attempt++) {
       if (signal.aborted) throw new GraphError("aborted");
       if (deadline <= this.#now()) throw new GraphError("timeout");
-      const token = await this.#authorize(request, validated.scopes, signal);
+      const token = await this.#authorize(request, validated.scopes, signal, forceRefresh);
+      forceRefresh = false;
       const requestId = randomUUID(); const start = this.#now();
       let response: HttpResponse;
       try {
@@ -210,6 +214,10 @@ export class GraphClient {
       const retryAfter = retryAfterSeconds(response.headers["retry-after"], this.#now());
       this.#emit({ operationType: request.operationType, statusClass: `${Math.floor(response.status / 100)}xx` as GraphSignal["statusClass"], durationMs: this.#now() - start,
         ...(response.status === 429 ? { errorClass: "throttled" as const } : {}), ...(retryAfter === undefined ? {} : { retryAfterSeconds: retryAfter }) });
+      if (!mutation && response.status === 401 && !refreshed && attempt < 2) {
+        refreshed = forceRefresh = true;
+        continue;
+      }
       if (!mutation && [429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
         const wait = retryAfter === undefined ? 500 * 2 ** attempt : retryAfter * 1000;
         if (wait >= deadline - this.#now()) throw fixedError(response.status, false);

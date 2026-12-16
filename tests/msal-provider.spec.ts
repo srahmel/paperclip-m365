@@ -1,7 +1,8 @@
-import { ServerError, type AccountInfo } from "@azure/msal-node";
+import { InteractionRequiredAuthError, ServerError, type AccountInfo } from "@azure/msal-node";
 import { describe, expect, it } from "vitest";
 import { MicrosoftAuthError } from "../src/auth/connection-manager.js";
 import { MsalDeviceCodeProvider } from "../src/auth/msal-provider.js";
+import { isTransientTokenError } from "../src/auth/transient-token-error.js";
 
 const account: AccountInfo = {
   homeAccountId: "synthetic-account",
@@ -12,6 +13,23 @@ const account: AccountInfo = {
 };
 
 describe("MsalDeviceCodeProvider", () => {
+  it.each([
+    [{ errorCode: "temporarily_unavailable" }, true], [{ errorCode: "server_error" }, true],
+    [{ errorCode: "post_request_failed" }, true], [{ errorCode: "network_error" }, true],
+    [{ code: "ECONNRESET" }, true], [{ code: "ETIMEDOUT" }, true], [{ code: "EAI_AGAIN" }, true],
+    [{ errorCode: "invalid_grant", code: "ETIMEDOUT" }, false], [{ errorCode: "interaction_required" }, false],
+    [{ errorCode: 123, code: "EAI_AGAIN" }, false], [{ message: "network_error" }, false], [null, false],
+  ] as const)("limits transient failures to structured provider codes (%j)", (error, expected) => {
+    expect(isTransientTokenError(error)).toBe(expected);
+  });
+  it("distinguishes transient outages from a required sign-in on forced renewal", async () => {
+    const application = new SyntheticMsalApplication();
+    application.silentError = new ServerError("temporarily_unavailable", "private-provider-text");
+    const provider = new MsalDeviceCodeProvider({ clientId: "id", signInScopes: ["Mail.Read"], createApplication: () => application });
+    await expect(provider.acquireToken({ account, scopes: ["Mail.Read"], serializedCache: "cache", forceRefresh: true }))
+      .rejects.toMatchObject({ code: "token_temporarily_unavailable" });
+    expect(application.forced).toBe(true);
+  });
   it("exposes only the human challenge fields and serialized cache", async () => {
     const application = new SyntheticMsalApplication();
     const provider = new MsalDeviceCodeProvider({
@@ -71,9 +89,13 @@ describe("MsalDeviceCodeProvider", () => {
     });
   });
 
-  it("classifies invalid_grant as revoked consent", async () => {
+  it.each([
+    [new ServerError("invalid_grant", "synthetic-correlation"), "interaction_required"],
+    [new ServerError("invalid_grant", "synthetic-correlation", "", "consent_required"), "consent_revoked"],
+    [new InteractionRequiredAuthError("consent_required", "synthetic-correlation"), "consent_revoked"],
+  ] as const)("distinguishes expired grants from consent failures (%s)", async (failure, code) => {
     const application = new SyntheticMsalApplication();
-    application.silentError = new ServerError("invalid_grant", "synthetic-correlation");
+    application.silentError = failure;
     const provider = new MsalDeviceCodeProvider({
       clientId: "11111111-1111-4111-8111-111111111111",
       signInScopes: ["User.Read"],
@@ -88,7 +110,7 @@ describe("MsalDeviceCodeProvider", () => {
       },
       scopes: ["Mail.Read"],
       serializedCache: "cache",
-    })).rejects.toEqual(new MicrosoftAuthError("consent_revoked"));
+    })).rejects.toEqual(new MicrosoftAuthError(code));
   });
 
   it("propagates shutdown cancellation to the MSAL device-code request", async () => {
@@ -170,6 +192,7 @@ class SyntheticMsalApplication {
   silentError: Error | null = null;
   silentResult: Promise<Awaited<ReturnType<import("@azure/msal-node").PublicClientApplication["acquireTokenSilent"]>>> | null = null;
   silentCalls = 0;
+  forced = false;
   readonly silentRequestStarted: Promise<void>;
   private markSilentRequestStarted!: () => void;
   waitForCancellation = false;
@@ -210,6 +233,7 @@ class SyntheticMsalApplication {
 
   async acquireTokenSilent(request: Parameters<import("@azure/msal-node").PublicClientApplication["acquireTokenSilent"]>[0]) {
     this.silentCalls += 1;
+    this.forced = request.forceRefresh === true;
     this.markSilentRequestStarted();
     this.requestedScopes = [...request.scopes];
     if (this.silentError) throw this.silentError;

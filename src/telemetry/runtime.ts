@@ -1,5 +1,6 @@
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { TelemetryService } from "./telemetry-service.js";
+import { readJobInput } from "../host-scope.js";
 import { SqlTelemetryStore } from "./sql-telemetry-store.js";
 import { AlarmDeliveryNotStarted, runbookSteps, TelemetryError, type AlarmAdapter, type AlarmMessage, type RunbookStep, type SignalEvent, type TelemetryStore } from "./types.js";
 
@@ -102,11 +103,11 @@ export function registerTelemetry(input: {
     if (jobRunning) return jobRunning;
     const job = track(async () => {
       let cursor: string | null = null;
-      const saved = await ctx.state.get(cursorKey);
+      const saved = await readJobInput(() => ctx.state.get(cursorKey));
       if (saved !== null && saved !== undefined) cursor = uuid(saved);
-      const query = async (after: string | null) => ctx.db.query<{ company_id: string }>(`SELECT company_id FROM ${namespace}.connections WHERE ($1::uuid IS NULL OR company_id>$1::uuid)
+      const query = async (after: string | null) => readJobInput(() => ctx.db.query<{ company_id: string }>(`SELECT company_id FROM ${namespace}.connections WHERE ($1::uuid IS NULL OR company_id>$1::uuid)
         UNION SELECT company_id FROM ${namespace}.telemetry_companies WHERE ($1::uuid IS NULL OR company_id>$1::uuid)
-        ORDER BY company_id LIMIT 100`, [after]);
+        ORDER BY company_id LIMIT 100`, [after]));
       let companies = await query(cursor);
       if (companies.length === 0 && cursor !== null) companies = await query(null);
       if (companies.length > 100) throw new TelemetryError("telemetry_capacity");

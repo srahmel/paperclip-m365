@@ -29,7 +29,7 @@ const PUBLIC_ACTION_ERRORS = new Set([
   "connection_id_invalid", "tenant_id_invalid", "display_name_invalid", "operation_id_invalid",
   "connection_not_found", "connection_unavailable", "operation_invalidated", "cache_conflict",
   "cache_invalid", "consent_revoked", "interaction_required", "key_unavailable", "key_rate_limited", "tenant_mismatch",
-  "provider_unavailable", "storage_unavailable", "authentication_shutdown", "account_mismatch",
+  "provider_unavailable", "token_temporarily_unavailable", "storage_unavailable", "authentication_shutdown", "account_mismatch",
   "authentication_session_not_found", "authentication_session_capacity",
 ]);
 
@@ -131,7 +131,23 @@ export function createM365Plugin(
       registerAction("connection-status", async (params, actionContext) => {
         const { companyId } = await requireConnectionManager(ctx, actionContext);
         const connectionId = requireUuid(params.connectionId, "connection_id_invalid");
-        return publicConnection(await (await resolveManager(ctx, companyId)).getStatus(companyId, connectionId));
+        const manager = await resolveManager(ctx, companyId);
+        const current = await manager.getStatus(companyId, connectionId);
+        if (params.checkMailToken !== true || current.status !== "connected") return publicConnection(current);
+        // Explicit admin diagnostic. Never request additional scopes or expose
+        // the bearer. A normal status lookup stays database-only.
+        const { signInScopes } = await readAuthConfig(ctx, companyId);
+        if (!signInScopes.includes("Mail.Read")) return { ...publicConnection(current), tokenCheck: "scope_unavailable" };
+        let tokenCheck = "ok";
+        try {
+          await manager.acquireAccessToken(companyId, connectionId, ["Mail.Read"], AbortSignal.timeout(10_000), true);
+        } catch (error) {
+          tokenCheck = error instanceof ConnectionAccessError && PUBLIC_ACTION_ERRORS.has(error.code)
+            ? error.code : "token_temporarily_unavailable";
+        }
+        const after = await manager.getStatus(companyId, connectionId);
+        if (after.generation !== current.generation || after.status !== "connected") return publicConnection(after);
+        return { ...publicConnection(after), tokenCheck };
       });
 
       registerAction("access-matrix", async (_params, actionContext) => {

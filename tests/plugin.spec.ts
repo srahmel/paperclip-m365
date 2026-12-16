@@ -1,7 +1,8 @@
 import packageMetadata from "../package.json" with { type: "json" };
 import { describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { JSONRPC_ERROR_CODES, JsonRpcCallError } from "@paperclipai/plugin-sdk/protocol";
+import { JSONRPC_ERROR_CODES, PLUGIN_RPC_ERROR_CODES, JsonRpcCallError } from "@paperclipai/plugin-sdk/protocol";
+import { readJobInput } from "../src/host-scope.js";
 import { ConnectionManager, ConnectionAccessError, MicrosoftAuthError, type ConnectionRecord, type ConnectionStore, type EncryptedCache } from "../src/auth/connection-manager.js";
 import { AuthenticationSessionRegistry } from "../src/auth/auth-session-registry.js";
 import manifest from "../src/manifest.js";
@@ -14,6 +15,37 @@ import { MsalDeviceCodeProvider } from "../src/auth/msal-provider.js";
 const { version } = packageMetadata;
 
 describe("M365 plugin scaffold", () => {
+  const overlap = new JsonRpcCallError({ code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED, message: "Missing or unknown invocation scope" });
+  it.each(["operation-retention", "task-mail-reconcile", "telemetry-evaluate"])("retries only initial discovery on scoped overlap for %s", async key => {
+    const harness = createTestHarness({ manifest });
+    await createM365Plugin().definition.setup(harness.ctx);
+    const query = vi.spyOn(harness.ctx.db, "query").mockRejectedValueOnce(overlap).mockResolvedValue([]);
+    const mutation = vi.spyOn(harness.ctx.db, "execute");
+    await harness.runJob(key);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0]).toEqual(query.mock.calls[1]);
+    expect(mutation).not.toHaveBeenCalled();
+  });
+  it("bounds scope recovery and never retries other permission failures", async () => {
+    const denied = new JsonRpcCallError({ code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED, message: "wrong company" });
+    const read = vi.fn().mockRejectedValueOnce(denied).mockRejectedValue(overlap);
+    await expect(readJobInput(read)).rejects.toBe(denied);
+    expect(read).toHaveBeenCalledOnce();
+    read.mockClear();
+    await expect(readJobInput(read)).rejects.toBe(overlap);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+  it("does not turn a lost invocation during key resolution into a blocked connection", async () => {
+    const store = new ActionMemoryStore();
+    const manager = new ConnectionManager({ store,
+      provider: { async signIn() { return { account: { homeAccountId: "a", tenantId: "tenant", username: "test@example.test" }, serializedCache: "fixture" }; },
+        async acquireToken() { throw new Error("unexpected"); } },
+      resolveCacheKey: vi.fn().mockResolvedValueOnce({ value: Buffer.alloc(32, 7).toString("base64"), version: "v1" }).mockRejectedValue(overlap),
+    });
+    const initial = await manager.createAndSignIn({ companyId: "company", connectionId: "id", expectedTenantId: "tenant", displayName: "Example", shareable: true });
+    await expect(manager.acquireAccessToken("company", "id", ["Mail.Read"])).rejects.toThrow("operation_invalidated");
+    expect(await manager.getStatus("company", "id")).toEqual(initial);
+  });
   it("restricts the account matrix to authorized humans and host company, projecting no secrets", async () => {
     const harness = createTestHarness({ manifest }); seedConnectionManagers(harness);
     const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -301,6 +333,35 @@ describe("M365 plugin scaffold", () => {
     expect(JSON.stringify(harness.logs)).not.toMatch(/private|not-a-valid-key/);
   });
 
+  it("checks a configured mail token only for a scoped administrator without returning it or reactivating", async () => {
+    const harness = createTestHarness({ manifest });
+    seedConnectionManagers(harness);
+    const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const connectionId = "11111111-1111-4111-8111-111111111111";
+    const context = { companyId, actor: { type: "user" as const, userId: "user-a" } };
+    const config = vi.spyOn(harness.ctx.config, "get").mockResolvedValue(validConfig);
+    const token = vi.fn(async () => "sensitive-access-material");
+    const status = vi.fn(async () => ({ id: connectionId, status: "connected", generation: 4 }));
+    const manager = { getStatus: status, acquireAccessToken: token } as unknown as ConnectionManager;
+    await createM365Plugin(async () => manager).definition.setup(harness.ctx);
+    const check = () => harness.performAction("connection-status", { connectionId, checkMailToken: true, scopes: ["Mail.Send"] }, context);
+    await expect(harness.performAction("connection-status", { connectionId, checkMailToken: true }, {
+      companyId, actor: { type: "agent", agentId: "agent-a" },
+    })).rejects.toThrow("authenticated_human_required");
+    expect(status).not.toHaveBeenCalled();
+    await expect(harness.performAction("connection-status", { connectionId }, context)).resolves.not.toHaveProperty("tokenCheck");
+    await expect(check()).resolves.toMatchObject({ tokenCheck: "scope_unavailable" });
+    expect(token).not.toHaveBeenCalled();
+    config.mockResolvedValue({ ...validConfig, signInScopes: ["Mail.Read", "Mail.Send"] });
+    const result = await check();
+    expect(result).toMatchObject({ tokenCheck: "ok", status: "connected" });
+    expect(token).toHaveBeenCalledExactlyOnceWith(companyId, connectionId, ["Mail.Read"], expect.any(AbortSignal), true);
+    token.mockRejectedValueOnce(new ConnectionAccessError("key_rate_limited"));
+    await expect(check()).resolves.toMatchObject({ status: "connected", tokenCheck: "key_rate_limited" });
+    token.mockRejectedValueOnce(new Error("sensitive-provider-text"));
+    await expect(check()).resolves.toMatchObject({ tokenCheck: "token_temporarily_unavailable" });
+    expect(JSON.stringify([result, harness.logs])).not.toContain("sensitive-");
+  });
   it("rejects reactivation on key throttling before changing connection state", async () => {
     const harness = createTestHarness({ manifest });
     seedConnectionManagers(harness);

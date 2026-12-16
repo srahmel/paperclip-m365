@@ -1,6 +1,6 @@
 # WP05/WP06 mail domain
 
-The plugin exposes three reads and five preparation tools. Preparation may read
+The plugin exposes scoped mail reads, draft saves and preparation tools. Preparation may read
 Microsoft metadata but never calls a Microsoft mutation. Execution consumes only
 the encrypted immutable governance snapshot after reservation. This implementation
 has synthetic transport tests; it is not evidence of actual Microsoft delivery or
@@ -11,10 +11,14 @@ live mailbox acceptance.
 | mail-list-folders | pageSize, continuation (optional) |
 | mail-list-messages | Optional folderId, fromAddress, subjectContains, receivedAfter, receivedBefore, unreadOnly, pageSize, continuation |
 | mail-get-message | folderId, messageId |
+| mail-save-draft | issueId, folderId and creation or revision fields described below |
+| mail-list-attachments | folderId, messageId, optional pageSize and continuation |
+| mail-download-attachment | folderId, messageId, attachmentId |
 | mail-prepare-create-draft | draftsFolderId, message |
 | mail-prepare-update-draft | folderId, messageId, changes |
 | mail-prepare-reply-draft | sourceFolderId, messageId, draftsFolderId, bodyText |
 | mail-prepare-send | message, issueId for task approval, optional issueAttachmentIds |
+| mail-prepare-send-draft | issueId, folderId, messageId |
 | mail-prepare-delete | folderId, messageId |
 
 All objects use closed schemas and runtime validation. `message` contains subject,
@@ -26,6 +30,27 @@ read-status mutation is accepted. Subject is limited to 255 UTF-8 bytes, body to
 64 KiB, recipients to 100 total, attachments to ten and 4 MiB aggregate decoded
 bytes, additionally bounded by the governance snapshot limit. Attachment SHA-256
 values are stored with the actual bytes and revalidated at execution.
+
+For draft-only assignments stop after save and readback. A verified draft does
+not create an approval. Preparing a send is a separate explicit tool invocation
+and requires a sending assignment. The plugin cannot infer this intent from
+free-form task text. A new task draft with files requires a complete readback
+of file names and counts under an unchanged draft version. Metadata sizes may
+include overhead and are not byte hashes. Reconcile an unverified save before
+any further write.
+
+An explicit withdrawal records `withdrawn` in the audit. A pending request
+bound to a previous connection generation shows `generation_changed` and
+cannot execute. Legacy invalidations without a recorded reason stay generic.
+Graph send times and database reservation times come from separate clocks.
+The receipt search allows two minutes before reservation and one hour after
+it, and always requires unique independent evidence. Time alone never proves
+delivery or authorizes another attempt.
+
+The lower bound `receivedAfter` is inclusive and the upper bound
+`receivedBefore` is exclusive. A date like `2026-12-01` means midnight UTC.
+For local calendar days include the offset on each boundary, for example
+`2026-12-01T00:00:00+01:00`. Times without an explicit zone are rejected.
 
 For a mailbox-wide search, omit `folderId`. This requires a mailbox-wide
 `mail-list-messages` grant. Use `fromAddress` for an exact sender address and
@@ -78,6 +103,11 @@ the encrypted private result path; public summaries contain fixed codes only.
 Use `mail-save-draft` with the open target issue ID and authorized Drafts folder ID. Check existing drafts before creating one. Set `createMode` to `new` with a message, or `reply` with the original message ID, source folder ID and body text. Creation needs the matching create grant and Drafts read access. The plugin checks the saved message ID, folder, draft flag and change key. Read back the recipients, content and files. If verification fails, inspect Drafts before retrying. Omit the mode to edit a draft using its current change key. The separate prepare tools retain their pending-operation workflow.
 
 ## Task approval and Sent Items evidence
+
+Before preparing a request, verify the outgoing wording from the signer's
+perspective and compare the required files to the actual attachment list.
+A Sent Items receipt for a different message or a message without the required
+files does not establish that the requested files were sent.
 
 For a Paperclip task, call `mail-prepare-send` with the assigned target issue UUID. The
 plugin checks the host identity, company, project, assignee and open task.

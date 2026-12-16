@@ -45,6 +45,19 @@ older worker already persisted `blocked/key_unavailable`, check readiness
 first and reconcile pending mail requests before reauthenticating the same
 connection, because reauthentication invalidates the old connection generation.
 
+Use **Check Microsoft sign-in** to test silent renewal before considering a
+new sign-in. For `connection_id_required`, supply the assigned connection ID.
+After a runner switch, compare the effective host tools and the connection's
+agent and company rules separately. Neither layer grants the other. Resolve
+`task_unavailable` against the open assignment before retrying preparation.
+For `draft_save_unverified`, inspect Drafts and the current change key first.
+
+The three scheduled jobs retry only discovery reads when the host returns
+`INVOCATION_SCOPE_DENIED` with its exact missing invocation diagnostic. The
+delays are 400 ms and 1.6 s. Other denials fail immediately. A persistent
+failure remains visible in job history. Check the following scheduled run
+and pending operations. Never replay a mutation or a claimed job as a unit.
+
 ## check_capacity
 
 Measure logical row data, physical disk use and lock pressure separately. Review

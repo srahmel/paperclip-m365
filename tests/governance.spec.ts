@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { GovernanceService, governanceFailureSignal, type GovernanceExecutor, type GovernanceObserver } from "../src/governance/governance-service.js";
 import { GovernanceError } from "../src/governance/types.js";
-import { MicrosoftAuthError } from "../src/auth/connection-manager.js";
+import { ConnectionAccessError, MicrosoftAuthError } from "../src/auth/connection-manager.js";
 import { canonicalJson, validatePolicy, MAX_SNAPSHOT_BYTES } from "../src/governance/policy.js";
 import type { AgentIdentity, ConnectionPolicy, GovernanceStore, OperationRecord } from "../src/governance/types.js";
 
@@ -94,6 +94,15 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
   const approve = async (id: string, snapshotHash: string) => service.decide({ companyId: identity.companyId, operationId: id, userId: "user-a", snapshotHash, approve: true });
   return { service, store, operations, policy, resolveKey, authorizeAgent, authorizeApprover, approve, setNow: (value: string) => { now = new Date(value); }, failAudit: () => { auditFails = true; } };
 }
+
+it("keeps throttled preparation distinct from key loss and creates no partial approval", async () => {
+  const f = fixture();
+  f.resolveKey.mockRejectedValueOnce(new ConnectionAccessError("key_rate_limited"));
+  await expect(f.service.prepare(request)).rejects.toMatchObject({ code: "key_rate_limited" });
+  expect(f.operations.size).toBe(0);
+  await expect(f.service.prepare(request)).resolves.toMatchObject({ state: "pending" });
+  expect(f.operations.size).toBe(1);
+});
 
 describe("governance canonical JSON", () => {
   it("rejects malformed nested policy records without leaking property-access errors", () => {

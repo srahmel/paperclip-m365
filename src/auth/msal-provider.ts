@@ -6,10 +6,12 @@ import {
   type AuthenticationResult,
 } from "@azure/msal-node";
 import {
+  ConnectionAccessError,
   MicrosoftAuthError,
   type MicrosoftAccount,
   type MicrosoftAuthProvider,
 } from "./connection-manager.js";
+import { isTransientTokenError } from "./transient-token-error.js";
 
 const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com";
 type MsalApplication = Pick<
@@ -82,13 +84,20 @@ export class MsalDeviceCodeProvider implements MicrosoftAuthProvider {
       const result = await abortable(application.acquireTokenSilent({
         account: cachedAccount,
         scopes: [...input.scopes],
+        forceRefresh: input.forceRefresh === true,
       }), input.signal);
       return {
         ["accessToken"]: result.accessToken,
         serializedCache: application.getTokenCache().serialize(),
       };
     } catch (error) {
-      if (error instanceof ServerError && ["invalid_grant", "consent_required"].includes(error.errorCode)) {
+      throwIfAborted(input.signal);
+      if (!(error instanceof InteractionRequiredAuthError) && isTransientTokenError(error)) {
+        throw new ConnectionAccessError("token_temporarily_unavailable");
+      }
+      // An expired refresh grant by itself is not evidence of revoked consent.
+      if ((error instanceof ServerError || error instanceof InteractionRequiredAuthError) &&
+          (error.errorCode === "consent_required" || error.subError === "consent_required")) {
         throw new MicrosoftAuthError("consent_revoked");
       }
       if (error instanceof InteractionRequiredAuthError || error instanceof ServerError) {

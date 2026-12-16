@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { isInvocationConflict } from "../host-scope.js";
 
 export type ConnectionStatus =
   | "pending"
@@ -85,6 +86,7 @@ export interface MicrosoftAuthProvider {
     scopes: string[];
     serializedCache: string;
     signal?: AbortSignal;
+    forceRefresh?: boolean;
   }): Promise<{ ["accessToken"]: string; serializedCache: string }>;
 }
 
@@ -315,16 +317,19 @@ export class ConnectionManager {
     connectionId: string,
     scopes: string[],
     signal?: AbortSignal,
+    forceRefresh = false,
   ): Promise<string> {
-    return this.#trackOperation(() => this.#acquireAccessToken(companyId, connectionId, scopes, signal));
+    return this.#trackOperation(() => this.#acquireAccessToken(companyId, connectionId, scopes, signal, forceRefresh));
   }
 
   async #acquireAccessToken(
     companyId: string,
     connectionId: string,
     scopes: string[],
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    forceRefresh: boolean,
   ): Promise<string> {
+    if (signal?.aborted) throw new ConnectionAccessError("operation_invalidated");
     const connection = await this.#store.find(companyId, connectionId);
     if (!connection) throw new ConnectionAccessError("connection_not_found");
     if (connection.status !== "connected") {
@@ -336,6 +341,7 @@ export class ConnectionManager {
       key = await this.#resolveCacheKey(companyId);
       decodeCacheKey(key.value);
     } catch (error) {
+      if (signal?.aborted || isInvocationConflict(error)) throw new ConnectionAccessError("operation_invalidated");
       if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw error;
       await this.#block(connection, "key_unavailable");
       throw new ConnectionAccessError("key_unavailable");
@@ -362,6 +368,7 @@ export class ConnectionManager {
 
     let result: { ["accessToken"]: string; serializedCache: string };
     try {
+      if (signal?.aborted) throw new ConnectionAccessError("operation_invalidated");
       result = await this.#provider.acquireToken({
         account: {
           homeAccountId: connection.homeAccountId,
@@ -371,8 +378,11 @@ export class ConnectionManager {
         scopes: [...scopes],
         serializedCache,
         signal,
+        forceRefresh,
       });
     } catch (error) {
+      if (signal?.aborted || isInvocationConflict(error)) throw new ConnectionAccessError("operation_invalidated");
+      if (error instanceof ConnectionAccessError && error.code === "token_temporarily_unavailable") throw error;
       if (error instanceof MicrosoftAuthError) {
         connection.status = error.code;
         connection.errorCode = error.code;
@@ -386,6 +396,10 @@ export class ConnectionManager {
       throw new ConnectionAccessError("provider_unavailable");
     }
 
+    if (signal?.aborted) throw new ConnectionAccessError("operation_invalidated");
+    if (typeof result.accessToken !== "string" || !result.accessToken || result.accessToken.length > 32768 || /[\s\x00]/.test(result.accessToken)) {
+      throw new ConnectionAccessError("token_temporarily_unavailable");
+    }
     const nextEnvelope = encryptCache(result.serializedCache, key, companyId, connectionId);
     const nextVersion = await this.#store.compareAndSwapCache(
       companyId,
@@ -397,7 +411,7 @@ export class ConnectionManager {
     if (nextVersion === null) {
       const current = await this.#store.find(companyId, connectionId);
       throw new ConnectionAccessError(
-        !current || current.generation !== connection.generation || current.status === "disconnected"
+        !current || current.generation !== connection.generation || current.status !== "connected"
           ? "operation_invalidated"
           : "cache_conflict",
       );

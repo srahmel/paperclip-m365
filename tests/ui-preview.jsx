@@ -81,7 +81,8 @@ function App() {
     }
     if (name === "policy-get") return policy;
     if (name === "access-matrix") return { connections: [account, newAccount], agents: [{ id: agentId, name: "Testagent", status: "idle" }], truncated: false };
-    if (name === "connection-status") return { ...account, accountUsername: account.username };
+    if (name === "connection-status") return { ...account, accountUsername: account.username,
+      ...(parameters.checkMailToken === true ? { tokenCheck: "ok" } : {}) };
     if (name === "task-mail-approval-settings-get") return { minutes: 10080 };
     if (name === "telemetry-status") return { evaluatedAt: expiresAt, status: "warning", metrics: "fixture", delivery: "delivered", operatorAcknowledgement: "pending", baselineDays: 7, rules: [], incidents: [incident] };
     if (name === "policy-set") { setSaved(parameters); setRevision(revision + 1); return { ...policy, ...parameters, revision: revision + 1 }; }

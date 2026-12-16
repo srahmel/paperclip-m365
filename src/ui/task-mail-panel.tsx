@@ -8,7 +8,7 @@ import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./
 import { actionStyles, Button } from "./action-controls.js";
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState | "waiting_for_agent"; snapshotHash?: string;
-  reason?: "closed" | "stale" | "assignment" | "unavailable" | "expired" | null;
+  reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
 const dialogDivider = "1px solid var(--border, #808080)";
@@ -33,6 +33,8 @@ const copy = {
     closed: "Aufgabe abgeschlossen oder abgebrochen. Kein Versand möglich.",
     assignment: "Die Zuweisung hat sich geändert. Kein Versand möglich.",
     stale: "Die Verbindung oder Berechtigung hat sich geändert. Die bisherige Freigabe ist ungültig.",
+    generation_changed: "Die Verbindung wurde erneuert oder getrennt. Für den Versand ist eine neue Prüfung erforderlich.",
+    withdrawn: "Die Anfrage wurde ausdrücklich zurückgezogen. Kein Versand möglich.",
     recheck: "Gesendete Elemente erneut prüfen",
     history: "Frühere Anfragen", unmatched: "Kein eindeutiger Versandnachweis gefunden. Es wurde nichts gesendet.",
     pending: "Wartet auf Versandfreigabe", approved: "Freigegeben", executing: "Versand läuft", rejected: "Abgelehnt", expired: "Freigabe abgelaufen", invalidated: "Anfrage ungültig",
@@ -47,6 +49,8 @@ const copy = {
     closed: "Task closed or cancelled. Sending is disabled.",
     assignment: "Assignment changed. Sending is disabled.",
     stale: "The account or permissions changed. The previous request is invalid.",
+    generation_changed: "The connection was renewed or disconnected. Sending requires a new review.",
+    withdrawn: "This request was explicitly withdrawn. Sending is disabled.",
     recheck: "Check Sent Items again",
     history: "Previous requests", unmatched: "No unique receipt found. No email was sent by this check.",
     pending: "Awaiting approval to send", approved: "Approved", executing: "Sending", rejected: "Rejected", expired: "Approval expired", invalidated: "Request invalidated",

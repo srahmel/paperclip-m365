@@ -6,12 +6,13 @@ import { SqlGovernanceStore } from "./sql-governance-store.js";
 import { GovernanceError, type AgentBinding, type AgentIdentity, type KeyResolver } from "./types.js";
 
 import { governanceTools } from "./tool-declarations.js";
+import { readJobInput } from "../host-scope.js";
 
 export type GovernanceFactory = (ctx: PluginContext) => GovernanceService;
 type RegisterAction = PluginContext["actions"]["register"];
 const publicErrors = new Set([
   "approval_forbidden", "approver_unavailable", "authorization_unavailable", "agent_unavailable", "connection_not_found", "connection_unavailable",
-  "decision_invalid", "executor_unavailable", "expiry_invalid", "identity_invalid", "input_invalid", "key_unavailable",
+  "decision_invalid", "executor_unavailable", "expiry_invalid", "identity_invalid", "input_invalid", "key_unavailable", "key_rate_limited", "connection_id_required",
   "limit_invalid", "operation_expired", "operation_invalidated", "operation_not_found", "operation_state_invalid",
   "operation_forbidden", "operation_type_invalid", "payload_invalid", "payload_too_large", "permission_denied",
   "account_setup_required", "policy_conflict", "policy_invalid", "resource_invalid", "snapshot_mismatch", "snapshot_unavailable", "storage_unavailable",
@@ -161,13 +162,13 @@ export function registerGovernance(input: {
       await input.track(async () => {
         const namespace = `"${ctx.db.namespace.replaceAll('"', '""')}"`;
         const cutoff = new Date(Date.now() - 15 * 60_000).toISOString();
-        const rows = await ctx.db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM ${namespace}.operations
+        const rows = await readJobInput(() => ctx.db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM ${namespace}.operations
           WHERE (expires_at <= now() AND snapshot_envelope IS NOT NULL AND state <> 'executing')
             OR (state = 'executing' AND reserved_at < $1::timestamptz)
             OR (state <> 'executing' AND private_result_envelope IS NOT NULL AND private_result_expires_at <= now())
             OR (state <> 'executing' AND metadata_purged_at IS NULL AND metadata_purge_after <= now()
               AND (state NOT IN ('pending','approved') OR expires_at <= now()))
-          ORDER BY company_id LIMIT 100`, [cutoff]);
+          ORDER BY company_id LIMIT 100`, [cutoff]));
         if (rows.length > 100) throw new GovernanceError("storage_unavailable");
         for (const row of rows) {
           const companyId = uuid(row.company_id);
@@ -197,6 +198,7 @@ export function registerGovernance(input: {
           }
           return { data: operation };
         }
+        if (params.connectionId === undefined) throw new GovernanceError("connection_id_required");
         const policy = await service.getPolicy(identity.companyId, uuid(params.connectionId));
         if (!policy.bindings.some((binding) => (binding.agentId === identity.agentId || binding.agentId === COMPANY_MAIL_READ) && binding.rules.length > 0)) throw new GovernanceError("permission_denied");
         return { data: { connectionId: policy.connectionId, status: policy.status } };

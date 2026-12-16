@@ -20,6 +20,15 @@ also uses a service-owned callback to reload its executing reservation, nonce,
 snapshot hash, expiry and current approver authority. Each execution context
 permits at most one mutation request; there is no automatic mutation retry.
 
+Within one tool invocation, related Mail.Read GETs can reuse one token bound
+to the host configuration, company, account, agent, run, project, generation
+and policy revision. The token is discarded before a write and on completion.
+All authorization and message identity checks still apply to every request.
+GETs may repeat silent acquisition once after a transient error or concurrent
+cache update. A 401 permits one forced refresh within the existing three-attempt
+GET budget. Agent message list and detail calls cancel at 9.5 seconds to leave
+room for the host's default 10-second deadline. Unsettled work retains its slot.
+
 Domain preparation binds its original policy and account identity to persistence.
 A connection or policy change between the preflight reads and snapshot creation
 rejects preparation instead of attributing previously read data to a new account.

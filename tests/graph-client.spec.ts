@@ -87,7 +87,18 @@ describe("Graph endpoint boundary", () => {
 });
 
 describe("Graph retries, failures and authority", () => {
-  it.each([[401, "unauthorized"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [412, "precondition_failed"]])("maps HTTP %s without provider text or retries", async (status, code) => {
+  it("requests one fresh token after a 401 only for reads and stays within the attempt budget", async () => {
+    const f = setup();
+    f.send.mockResolvedValueOnce(response(401)).mockResolvedValueOnce(response(503)).mockResolvedValueOnce(response(401));
+    await expect(f.client.request(read)).rejects.toMatchObject({ code: "unauthorized" });
+    expect(f.authorize.mock.calls.map(args => args[3])).toEqual([false, true, false]);
+    const write = setup();
+    write.send.mockResolvedValue(response(401));
+    await expect(write.client.request(mutation)).rejects.toMatchObject({ code: "unauthorized" });
+    expect(write.send).toHaveBeenCalledOnce();
+    expect(write.authorize).toHaveBeenCalledOnce();
+  });
+  it.each([[403, "forbidden"], [404, "not_found"], [409, "conflict"], [412, "precondition_failed"]])("maps HTTP %s without provider text or retries", async (status, code) => {
     const { client, send, emit } = setup(); send.mockResolvedValue(response(Number(status), { error: { message: "private provider text", code: "private code" } }));
     await expect(client.request(read)).rejects.toMatchObject({ code, mutationOutcome: "failed" });
     expect(send).toHaveBeenCalledOnce(); expect(JSON.stringify(emit.mock.calls)).not.toContain("private");

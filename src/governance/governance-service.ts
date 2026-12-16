@@ -397,7 +397,10 @@ export class GovernanceService {
 
   async #key(companyId: string) {
     try { return await this.#resolveKey(companyId); }
-    catch { throw new GovernanceError("key_unavailable"); }
+    catch (error) {
+      if (error instanceof ConnectionAccessError && error.code === "key_rate_limited") throw new GovernanceError(error.code);
+      throw new GovernanceError("key_unavailable");
+    }
   }
 
   async #storage<T>(operation: () => Promise<T>): Promise<T> {
