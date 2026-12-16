@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test, { after, before } from "node:test";
 import { randomUUID } from "node:crypto";
 import { SqlGovernanceStore } from "../src/governance/sql-governance-store.js";
+import { registerTaskMail } from "../src/governance/task-mail.js";
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import type { GovernanceService } from "../src/governance/governance-service.js";
 import type { OperationRecord } from "../src/governance/types.js";
 
 const source = process.env.PAPERCLIP_SOURCE;
@@ -143,6 +146,57 @@ test("task mail reserves pending operations with an atomic human decision and re
   assert.equal(loaded?.decisionUserId, userId);
   assert.deepEqual(loaded?.audit.map(event => event.state), ["pending", "pending", "approved", "executing"]);
   assert.equal(await store.finish({ ...reservation(operation), executorNonce: loaded!.executorNonce!, state: "succeeded", result: null }), true);
+});
+
+test("host SQL projects current task authority, expires duplicates and reconciles closed tasks once without a wake", async () => {
+  const legacy = await fixture();
+  const issueId = randomUUID();
+  const row = { ...legacy, id: randomUUID(), issueId, mailIntentHash: "e".repeat(64) };
+  assert.equal(await store.insertOperation(row), true);
+  const actions = new Map<string, (params: Record<string, unknown>) => Promise<unknown>>();
+  let issueStatus = "done", lookups = 0, wakes = 0;
+  const ctx = { db: database(), jobs: { register() {} }, agents: { get: async () => ({ companyId, id: agentId, status: "idle" }) }, issues: {
+    get: async () => ({ companyId, id: issueId, projectId: row.projectId, assigneeAgentId: agentId, status: issueStatus }),
+    requestWakeup: async () => { wakes++; return { queued: true }; },
+  } } as unknown as PluginContext;
+  registerTaskMail({ ctx, governance: {} as GovernanceService, track: work => work(), authorizeHuman: async () => ({ companyId, userId }),
+    registerAction: (key, action) => { actions.set(key, async params => action(params, {} as never)); },
+    runtime: { verifyTaskDraft: async () => false, findMailReceipt: async request => {
+      assert.equal(request.connectionGeneration, 1);
+      assert.equal(request.manualRecheck, true);
+      return ++lookups === 1 ? null : request.reservedAt;
+    } },
+  });
+  const list = async () => (await actions.get("task-mail-list")!({ issueId }) as { id: string; state: string; reason: string; actionable: boolean }[])[0]!;
+  assert.equal((await list()).reason, "closed");
+  issueStatus = "in_review";
+  assert.equal((await list()).actionable, true);
+  await sql.unsafe(`UPDATE "${namespace}".operations SET connection_generation=2 WHERE id=$1`, [row.id]);
+  assert.equal((await list()).reason, "stale");
+  await sql.unsafe(`UPDATE "${namespace}".operations SET expires_at=now()-interval '1 millisecond' WHERE id=$1`, [row.id]);
+  assert.equal((await list()).state, "expired");
+  assert.deepEqual(await store.taskMailMatches(companyId, issueId, [row.mailIntentHash], true), []);
+  assert.equal((await store.findOperation(companyId, row.id))?.state, "expired");
+  const replacement = { ...row, id: randomUUID() };
+  assert.equal(await store.insertOperation(replacement), true);
+  assert.deepEqual(await store.taskMailMatches(companyId, issueId, ["f".repeat(64), row.mailIntentHash], true), [replacement.id]);
+  const invalidation = { companyId, userId, issueId, operationId: replacement.id, correlationId: randomUUID() };
+  assert.equal(await store.invalidate({ ...invalidation, snapshotHash: "0".repeat(64) }), false);
+  const reserve = reservation(replacement);
+  assert.equal(await store.reserve({ ...reserve, taskApproval: { issueId, userId } }), true);
+  assert.equal(await store.finish({ ...reserve, state: "succeeded", result: null }), true);
+  await sql.unsafe(`UPDATE "${namespace}".operations SET mail_receipt_status='unconfirmed',mail_woken_at=now() WHERE id=$1`, [replacement.id]);
+  issueStatus = "done";
+  const recheck = async () => actions.get("task-mail-recheck")!({ issueId, operationId: replacement.id }) as Promise<{ changed: boolean }>;
+  assert.equal((await recheck()).changed, false);
+  assert.equal((await recheck()).changed, true);
+  assert.equal((await recheck()).changed, false);
+  const confirmed = await store.findOperation(companyId, replacement.id);
+  assert.equal(confirmed?.mailReceiptStatus, "confirmed");
+  assert.equal(confirmed?.mailSentAt, confirmed?.reservedAt);
+  assert.equal(confirmed?.audit.at(-1)?.actorId, userId);
+  assert.equal(lookups, 2);
+  assert.equal(wakes, 0);
 });
 
 test("account profile migration preserves grants and exclusions, including after all agents are revoked", async () => {

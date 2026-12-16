@@ -33,6 +33,10 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
       audit(); policy.bindings = structuredClone(input.bindings); policy.approverUserIds = [...input.approverUserIds]; policy.revision++; return true;
     },
     async insertOperation(record) { if (!live(record) || operations.has(record.id)) return false; audit(); operations.set(record.id, structuredClone(record)); return true; },
+    async taskMailMatches(company, issue, hashes) {
+      return [...operations.values()].filter(row => row.companyId === company && row.issueId === issue &&
+        row.mailIntentHash && hashes.includes(row.mailIntentHash) && live(row)).map(row => row.id);
+    },
     async findOperation(company, id) { const record = operations.get(id); return record?.companyId === company ? structuredClone(record) : null; },
     async listOperations(company, limit) { return [...operations.values()].filter((record) => record.companyId === company).slice(0, limit).map((record) => structuredClone(record)); },
     async decide(input) {
@@ -334,7 +338,7 @@ describe("GovernanceService", () => {
     const issueId = "issue-a";
     const ttlMs = 30 * 24 * 60 * 60_000;
     await expect(f.service.prepare({ ...request, issueId, ttlMs: ttlMs + 1 })).rejects.toThrow("expiry_invalid");
-    const operation = await f.service.prepare({ ...request, issueId, ttlMs });
+    const operation = await f.service.prepare({ ...request, issueId, ttlMs, payload: { version: 1, message: request.payload, attachmentHashes: [] } });
     const preview = () => f.service.preview({ companyId: identity.companyId, operationId: operation.id, userId: "user-a", issueId });
     f.setNow("2026-12-19T11:59:59Z");
     await expect(preview()).resolves.toMatchObject({ operation: { state: "pending" } });

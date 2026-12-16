@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { createMailModule } from "../src/domains/mail/index.js";
+import { createMailModule, findTaskMailReceipt, taskMailHeader } from "../src/domains/mail/index.js";
+import { draftSendIntentHash } from "../src/governance/policy.js";
 import type { DomainContext, PreparedChange } from "../src/domains/types.js";
 import type { OperationSnapshot } from "../src/governance/types.js";
 import { GraphError } from "../src/graph/types.js";
@@ -27,6 +28,35 @@ function snapshot(change: PreparedChange): OperationSnapshot {
   return { schemaVersion: 1, companyId: "company", agentId: "agent", projectId: "project", runId: "run", connectionId: "connection", policyRevision: 1, connectionGeneration: 1, tenantId: "tenant", homeAccountId: "account", expiresAt: "2026-11-19T23:00:00Z", ...change };
 }
 const mutations = (f: ReturnType<typeof fixture>) => f.request.mock.calls.filter(([, input]) => input.method !== "GET");
+
+describe("Sent Items evidence", () => {
+  const reserved = "2026-12-01T10:00:00.000Z";
+  const header = { name: taskMailHeader, value: "operation" };
+  const sent = { id: "sent-id", parentFolderId: "sent", sentDateTime: reserved, isDraft: false, internetMessageHeaders: [header] };
+  const intent = { connectionId: "account", hash: draftSendIntentHash("account", "draft-id") };
+  async function check(pages: unknown[][], more = false) {
+    const f = fixture();
+    for (const [index, value] of pages.entries()) {
+      const complete = index === pages.length - 1 && !more;
+      f.request.mockResolvedValueOnce({ status: 200, requestId: "synthetic", data: { value }, complete, ...(!complete && { continuation: "more" }) });
+    }
+    const result = await findTaskMailReceipt(f.ctx, "sent", "operation", reserved, intent);
+    expect(mutations(f)).toHaveLength(0);
+    expect(f.request.mock.calls[0]![1].query?.$filter).toContain("sentDateTime le 2026-12-01T11:00:00.000Z");
+    return result;
+  }
+  it("only accepts a unique marker or immutable draft ID in a complete bounded search", async () => {
+    expect(await check([[], [sent]])).toBe(reserved);
+    expect(await check([[{ ...sent, id: "draft-id", internetMessageHeaders: [] }]])).toBe(reserved);
+    expect(await check([[sent], [{ ...sent, id: "copy" }]])).toBeNull();
+    expect(await check([[sent], [], [], [], []], true)).toBeNull();
+    for (const change of [{ isDraft: true }, { parentFolderId: "drafts" }, { id: "" }, { internetMessageHeaders: [] },
+      { sentDateTime: "2026-12-01T09:57:59Z" }, { sentDateTime: "2026-12-01T11:00:01Z" },
+      { internetMessageHeaders: [header, header] }, { id: "draft-id", internetMessageHeaders: [{ ...header, value: "foreign" }] }]) {
+      expect(await check([[{ ...sent, ...change }]])).toBeNull();
+    }
+  });
+});
 
 describe("mail domain closed read contracts", () => {
   it("declares attachment download and legacy tools with closed nested schemas", () => {

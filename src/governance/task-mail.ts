@@ -11,9 +11,22 @@ const finishedStates = "('succeeded', 'unknown', 'failed', 'rejected', 'expired'
 const receiptWindowMs = 60 * 60_000;
 type DueMail = {
   id: string; company_id: string; issue_id: string; run_id: string; agent_id: string; project_id: string | null;
-  connection_id: string; connection_generation: number; tenant_id: string; home_account_id: string;
+  connection_id: string; connection_generation: number | string; tenant_id: string; home_account_id: string;
   state: OperationState; reserved_at: string | Date; mail_receipt_status: MailReceiptStatus | null; mail_intent_hash: string;
 };
+const receiptColumns = `id,company_id,issue_id,run_id,agent_id,project_id,connection_id,
+  connection_generation,tenant_id,home_account_id,state,reserved_at,mail_receipt_status,mail_intent_hash`;
+
+function receiptInput(row: DueMail) {
+  // PostgreSQL bigint comes through the host bridge as a decimal string.
+  const generation = Number(row.connection_generation);
+  if (!Number.isSafeInteger(generation) || generation < 1 || String(generation) !== String(row.connection_generation) ||
+      !row.reserved_at) throw new GovernanceError("operation_invalidated");
+  return { companyId: row.company_id, agentId: row.agent_id, projectId: row.project_id,
+    runId: row.run_id, connectionId: row.connection_id, connectionGeneration: generation,
+    tenantId: row.tenant_id, homeAccountId: row.home_account_id, operationId: row.id,
+    reservedAt: new Date(row.reserved_at).toISOString(), intentHash: row.mail_intent_hash };
+}
 
 function uuid(value: unknown): string {
   if (typeof value !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) throw new GovernanceError("input_invalid");
@@ -21,7 +34,7 @@ function uuid(value: unknown): string {
 }
 
 export function registerTaskMail(input: {
-  ctx: PluginContext; governance: GovernanceService; runtime: Pick<DomainRuntime, "findMailReceipt">;
+  ctx: PluginContext; governance: GovernanceService; runtime: Pick<DomainRuntime, "findMailReceipt" | "verifyTaskDraft">;
   registerAction: PluginContext["actions"]["register"];
   authorizeHuman: (context: PluginPerformActionContext) => Promise<{ companyId: string; userId: string }>;
   track: <T>(work: () => Promise<T>) => Promise<T>;
@@ -29,6 +42,7 @@ export function registerTaskMail(input: {
   const { ctx } = input;
   if (!/^[a-z_][a-z0-9_]*$/.test(ctx.db.namespace)) throw new GovernanceError("storage_unavailable");
   const operations = `"${ctx.db.namespace}"."operations"`;
+  const connections = `"${ctx.db.namespace}"."connections"`;
 
   async function getIssue(companyId: string, issueId: string) {
     const issue = await ctx.issues.get(issueId, companyId);
@@ -54,19 +68,77 @@ export function registerTaskMail(input: {
     return { minutes };
   });
   register("task-mail-list", async (params, context) => {
-    const { companyId } = await input.authorizeHuman(context);
+    const { companyId, userId } = await input.authorizeHuman(context);
     const issueId = uuid(params.issueId);
+    const issue = await getIssue(companyId, issueId);
+    const rows = await ctx.db.query<{ id: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null }>(`SELECT
+      o.id, o.company_id AS "companyId", o.issue_id AS "issueId", o.state, o.snapshot_hash AS "snapshotHash",
+      CASE WHEN o.state <> 'pending' THEN NULL
+        WHEN o.expires_at<=now() THEN 'expired'
+        WHEN c.id IS NULL OR c.generation<>o.connection_generation OR c.policy_revision<>o.policy_revision
+          OR c.tenant_id IS NULL OR c.tenant_id<>o.tenant_id OR c.home_account_id IS NULL OR c.home_account_id<>o.home_account_id
+          OR o.snapshot_envelope IS NULL THEN 'stale'
+        WHEN $3::boolean THEN 'closed'
+        WHEN o.agent_id IS DISTINCT FROM $4::uuid OR o.project_id IS DISTINCT FROM $5::uuid THEN 'assignment'
+        WHEN c.status<>'connected' OR NOT (c.policy_approver_user_ids ? $6::text) THEN 'unavailable'
+        ELSE NULL END AS reason,
+      o.expires_at AS "expiresAt", o.mail_receipt_status AS "receiptStatus", o.mail_sent_at AS "sentAt"
+      FROM ${operations} AS o LEFT JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
+      WHERE o.company_id=$1 AND o.issue_id=$2
+      ORDER BY (o.state='pending' AND o.expires_at>now()) DESC, o.created_at DESC, o.id LIMIT 100`,
+    [companyId, issueId, ["done", "cancelled"].includes(issue.status), issue.assigneeAgentId, issue.projectId, userId]);
+    const agent = issue.assigneeAgentId && rows.some(row => row.state === "pending" && !row.reason)
+      ? await ctx.agents.get(issue.assigneeAgentId, companyId) : null;
+    const available = agent && agent.id === issue.assigneeAgentId && agent.companyId === companyId && ["idle", "running"].includes(agent.status);
+    return rows.map(row => {
+      const reason = row.reason ?? (row.state === "pending" && !available ? "unavailable" : null);
+      return { ...row, reason, state: reason === "expired" ? "expired" : reason ? "invalidated" : row.state,
+        expiresAt: new Date(row.expiresAt).toISOString(), sentAt: row.sentAt && new Date(row.sentAt).toISOString(),
+        actionable: row.state === "pending" && !reason };
+    });
+  });
+  register("task-mail-verify-draft", async (params, context) => {
+    const human = await input.authorizeHuman(context);
+    const issueId = uuid(params.issueId);
+    const operationId = uuid(params.operationId);
+    const issue = await getIssue(human.companyId, issueId);
+    const { operation, snapshot, snapshotHash } = await input.governance.preview({ ...human, operationId, issueId });
+    if (operation.state !== "pending" || issue.assigneeAgentId !== snapshot.agentId || issue.projectId !== snapshot.projectId ||
+        snapshotHash !== params.snapshotHash) throw new GovernanceError("operation_invalidated");
+    // This diagnostic can inspect a closed preparation without reopening it or returning message content.
+    return { issueId, operationId, snapshotHash, current: await input.runtime.verifyTaskDraft(snapshot) };
+  });
+  register("task-mail-recheck", async (params, context) => {
+    const { companyId, userId } = await input.authorizeHuman(context);
+    const issueId = uuid(params.issueId);
+    const operationId = uuid(params.operationId);
     await getIssue(companyId, issueId);
-    return ctx.db.query(`SELECT id, company_id AS "companyId", issue_id AS "issueId",
-      CASE WHEN state='pending' AND expires_at<=now() THEN 'expired' ELSE state END AS state,
-      expires_at AS "expiresAt", mail_receipt_status AS "receiptStatus", mail_sent_at AS "sentAt"
-      FROM ${operations} WHERE company_id=$1 AND issue_id=$2 ORDER BY created_at DESC, id LIMIT 12`, [companyId, issueId]);
+    const scope = [companyId, issueId, operationId];
+    const [row] = await ctx.db.query<DueMail>(`SELECT ${receiptColumns} FROM ${operations}
+      WHERE company_id=$1 AND issue_id=$2 AND id=$3 AND state IN ('succeeded','unknown')
+      AND metadata_purged_at IS NULL AND metadata_purge_after>now()`, scope);
+    if (!row) throw new GovernanceError("operation_not_found");
+    if (row.mail_receipt_status === "confirmed") return { issueId, operationId, confirmed: true, changed: false };
+    if (row.mail_receipt_status !== "unconfirmed") throw new GovernanceError("operation_state_invalid");
+    if (params.internetMessageId !== undefined && typeof params.internetMessageId !== "string") throw new GovernanceError("input_invalid");
+    const sentAt = await input.runtime.findMailReceipt({ ...receiptInput(row), manualRecheck: true, internetMessageId: params.internetMessageId });
+    if (!sentAt) return { issueId, operationId, confirmed: false, changed: false };
+    const saved = await ctx.db.execute(`UPDATE ${operations} SET mail_receipt_status='confirmed',mail_sent_at=$4::timestamptz,
+      audit=audit || jsonb_build_array(jsonb_build_object('state',state,'actorId',$5::text,'at',now(),'correlationId',id::text,'event','sent_items_confirmed'))
+      WHERE company_id=$1 AND issue_id=$2 AND id=$3 AND state IN ('succeeded','unknown')
+      AND mail_receipt_status='unconfirmed' AND metadata_purged_at IS NULL AND metadata_purge_after>now()`, [...scope, sentAt, userId]);
+    if (saved.rowCount !== 1) throw new GovernanceError("operation_invalidated");
+    return { issueId, operationId, confirmed: true, changed: true, sentAt };
   });
   register("task-mail-preview", async (params, context) => {
     const human = await input.authorizeHuman(context);
     const issueId = uuid(params.issueId);
     const preview = await input.governance.preview({ ...human, operationId: uuid(params.operationId), issueId });
+    if (preview.operation.state !== "pending") throw new GovernanceError("operation_state_invalid");
     await assertIssue(human.companyId, issueId, preview.snapshot.agentId, preview.snapshot.projectId);
+    const payload = preview.snapshot.payload;
+    if (payload && typeof payload === "object" && !Array.isArray(payload) && payload.version === 2 &&
+        !await input.runtime.verifyTaskDraft(preview.snapshot)) throw new GovernanceError("operation_invalidated");
     return preview;
   });
   register("task-mail-attachment-options", async (params, context) => {
@@ -104,15 +176,15 @@ export function registerTaskMail(input: {
   register("task-mail-reject", async (params, context) => {
     const human = await input.authorizeHuman(context);
     const issueId = uuid(params.issueId);
-    await getIssue(human.companyId, issueId);
+    const preview = await input.governance.preview({ ...human, issueId, operationId: uuid(params.operationId) });
+    await assertIssue(human.companyId, issueId, preview.snapshot.agentId, preview.snapshot.projectId);
     const { snapshotHash } = params;
     if (typeof snapshotHash !== "string" || !/^[0-9a-f]{64}$/.test(snapshotHash)) throw new GovernanceError("decision_invalid");
     return input.governance.decide({ ...human, issueId, operationId: uuid(params.operationId), snapshotHash, approve: false });
   });
 
   ctx.jobs.register("task-mail-reconcile", () => input.track(async () => {
-    const rows = await ctx.db.query<DueMail>(`SELECT id,company_id,issue_id,run_id,agent_id,project_id,connection_id,
-      connection_generation,tenant_id,home_account_id,state,reserved_at,mail_receipt_status,mail_intent_hash
+    const rows = await ctx.db.query<DueMail>(`SELECT ${receiptColumns}
       FROM ${operations} WHERE issue_id IS NOT NULL AND mail_woken_at IS NULL AND state IN ${finishedStates}
       AND (mail_check_after IS NULL OR mail_check_after <= now()) ORDER BY mail_check_after NULLS FIRST,created_at LIMIT 4`);
     for (const row of rows) {
@@ -134,14 +206,12 @@ export function registerTaskMail(input: {
       let sentAt: string | null = null;
       if (row.state === "failed") status = "failed";
       else {
-        const reservedAt = new Date(row.reserved_at).toISOString();
+        const request = receiptInput(row);
         try {
-          sentAt = await input.runtime.findMailReceipt({ companyId: row.company_id, agentId: row.agent_id, projectId: row.project_id,
-            runId: row.run_id, connectionId: row.connection_id, connectionGeneration: row.connection_generation,
-            tenantId: row.tenant_id, homeAccountId: row.home_account_id, operationId: row.id, reservedAt, intentHash: row.mail_intent_hash });
+          sentAt = await input.runtime.findMailReceipt(request);
         } catch { ctx.logger.warn("task_mail_receipt_lookup_deferred"); }
         if (sentAt) status = "confirmed";
-        else if (Date.now() - Date.parse(reservedAt) >= receiptWindowMs) status = "unconfirmed";
+        else if (Date.now() - Date.parse(request.reservedAt) >= receiptWindowMs) status = "unconfirmed";
       }
       if (!status) return;
       const saved = await ctx.db.execute(`UPDATE ${operations} SET mail_receipt_status=$4,mail_sent_at=$5::timestamptz

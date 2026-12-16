@@ -69,6 +69,7 @@ export interface GovernanceStore {
   getPolicy(companyId: string, connectionId: string): Promise<ConnectionPolicy | null>;
   setPolicy(input: { companyId: string; connectionId: string; expectedRevision: number; bindings: AgentBinding[]; approverUserIds: string[]; actorId: string }): Promise<boolean>;
   insertOperation(record: OperationRecord): Promise<boolean>;
+  taskMailMatches?(companyId: string, issueId: string, hashes: string[], retireExpired: boolean): Promise<string[]>;
   replacePendingTaskMail?(input: { companyId: string; operationId: string; issueId: string; userId: string; expectedHash: string;
     snapshotHash: string; envelope: EncryptedCache; mailIntentHash: string; correlationId: string }): Promise<boolean>;
   findOperation(companyId: string, operationId: string): Promise<OperationRecord | null>;
@@ -77,7 +78,7 @@ export interface GovernanceStore {
   reserve(input: { companyId: string; operationId: string; snapshotHash: string; executorNonce: string; correlationId: string;
     taskApproval?: { issueId: string; userId: string } }): Promise<boolean>;
   finish(input: { companyId: string; operationId: string; executorNonce: string; state: "succeeded" | "failed" | "unknown"; result: PublicResultSummary | null; privateResultEnvelope?: EncryptedCache | null; privateResultExpiresAt?: string | null; correlationId: string }): Promise<boolean>;
-  invalidate(input: { companyId: string; operationId: string; userId: string; correlationId: string }): Promise<boolean>;
+  invalidate(input: { companyId: string; operationId: string; userId: string; correlationId: string; issueId?: string; snapshotHash?: string }): Promise<boolean>;
   recoverUncertain(companyId: string, olderThan: string): Promise<number>;
   purgeExpired(companyId: string): Promise<number>;
 }

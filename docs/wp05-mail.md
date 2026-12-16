@@ -102,15 +102,42 @@ Agents can supply `issueAttachmentIds` for specific files requested by the user.
 The worker checks that each file belongs to the current task and verifies its
 size and SHA-256 before use. The tool result contains operation metadata.
 
-Task mail uses a random operation UUID in the `x-paperclip-m365-operation-id`
-message header. The receipt job reads only the authorized account's Sent Items
-and matches this header exactly. It records the sent timestamp in the task and
+New task messages use a random operation UUID in the `x-paperclip-m365-operation-id`
+header. Existing Outlook drafts use the account-bound hash of the immutable
+message ID. The receipt job accepts a single exact match in the authorized
+Sent Items folder from two minutes before reservation through one hour after it.
+It rejects conflicting headers, multiple matches and incomplete pagination.
+It records the sent timestamp in the task and
 requests an idempotent wakeup for the assigned agent. The `operation-get-status`
 tool exposes `mailReceiptStatus` and `mailSentAt` when available. Mail accepted
 by Graph or with uncertain transport is eligible for read-only reconciliation for
 up to one hour. An unconfirmed result stays visible in the task and never replays
 the send. Sent Items evidence records transmission from the mailbox. Recipient
 delivery is a separate Exchange outcome.
+
+An authorized operator can use **Check Sent Items again** on an unconfirmed
+result, even after the task closed. The `task-mail-recheck` action requires the
+issue and operation IDs. An optional `internetMessageId` narrows the lookup
+to a known Sent Items message. The operation marker or immutable draft ID
+must still match. Only this read-only lookup can cross reauthentication of
+the same tenant, connection and home account with current read grants.
+Confirmation records an audit event without sending, deciding or waking the task.
+
+Within one issue and account, retries reuse the same pending request and deadline.
+Omitted or empty CC, BCC and attachment lists are equivalent. Changed draft
+revisions, conflicting legacy cards and already dispatched intents block reuse.
+To retire a verified obsolete task card, use `operation-invalidate` with its
+`issueId`, `operationId` and current `snapshotHash`. This does not reject the
+message on behalf of the reviewer or modify the Outlook draft.
+
+`task-mail-list` reports effective states. Only rows with `actionable: true`
+are review candidates. The `reason` field distinguishes expired, stale,
+closed, reassigned and unavailable requests. A closed task never grants
+authority to send. `task-mail-verify-draft` compares a pending Outlook draft
+against its exact snapshot without returning message contents, including on
+a closed preparation with unchanged assignment. After reopening an intended
+review, always load `task-mail-preview` again. The send action revalidates the
+task, policy and current draft independently.
 
 The task workflow requires existing send and Sent Items read grants for that
 agent and account, and the host capabilities `issues.read` and

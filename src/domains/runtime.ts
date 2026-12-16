@@ -4,13 +4,13 @@ import { GraphClient } from "../graph/client.js";
 import { NodeHttpsTransport } from "../graph/node-http.js";
 import { GraphError, type GraphRequest, type HttpTransport } from "../graph/types.js";
 import type { GovernanceExecutor, GovernanceObserver, GovernanceService } from "../governance/governance-service.js";
-import { authorizePolicy, immutableJson, privateResult, requireId } from "../governance/policy.js";
+import { authorizePolicy, canonicalJson, immutableJson, privateResult, requireId } from "../governance/policy.js";
 import { agentIdentity } from "../governance/runtime.js";
 import { isTaskMailApprovalMinutes, taskMailApprovalKey } from "../governance/task-mail-settings.js";
 import { GovernanceError, type AgentIdentity, type ConnectionPolicy, type OperationSnapshot } from "../governance/types.js";
 import { ConnectionAccessError, type ConnectionManager } from "../auth/connection-manager.js";
 import type { DomainContext, DomainModule } from "./types.js";
-import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, saveDraft, validateMailId, verifyCreatedDraft } from "./mail/index.js";
+import { appendMailAttachments, findTaskMailReceipt, resolveSentItems, reviewExistingDraft, saveDraft, validateMailId, verifyCreatedDraft } from "./mail/index.js";
 import { readTaskAttachments } from "./mail/task-attachments.js";
 
 type Authority = { identity: AgentIdentity; connectionId: string; policy: ConnectionPolicy;
@@ -227,14 +227,32 @@ export class DomainRuntime {
     return folder;
   }
 
-  async findMailReceipt(input: AgentIdentity & { connectionId: string; connectionGeneration: number; tenantId: string; homeAccountId: string; operationId: string; reservedAt: string; intentHash?: string }): Promise<string | null> {
+  async verifyTaskDraft(snapshot: Readonly<OperationSnapshot>) {
+    const payload = snapshot.payload;
+    if (!snapshot.issueId || snapshot.operationType !== "mail-send" || !payload || typeof payload !== "object" ||
+        Array.isArray(payload) || payload.version !== 2) throw new GovernanceError("input_invalid");
+    const source = payload.source;
+    if (!source || typeof source !== "object" || Array.isArray(source)) throw new GovernanceError("input_invalid");
+    return this.#run(snapshot.companyId, async () => {
+      const policy = await this.input.service().getPolicy(snapshot.companyId, snapshot.connectionId);
+      if (policy.generation !== snapshot.connectionGeneration || policy.revision !== snapshot.policyRevision ||
+          policy.tenantId !== snapshot.tenantId || policy.homeAccountId !== snapshot.homeAccountId) throw new GovernanceError("operation_invalidated");
+      const context = this.#context({ identity: snapshot, connectionId: snapshot.connectionId, policy, assertCurrent: async () => {} });
+      const current = await reviewExistingDraft(context, validateMailId(source.parentFolderId), validateMailId(source.id));
+      return canonicalJson(current) === canonicalJson(payload);
+    });
+  }
+
+  async findMailReceipt(input: AgentIdentity & { connectionId: string; connectionGeneration: number; tenantId: string; homeAccountId: string; operationId: string; reservedAt: string; intentHash?: string; manualRecheck?: boolean; internetMessageId?: string }): Promise<string | null> {
     return this.#run(input.companyId, async () => {
       const policy = await this.input.service().getPolicy(input.companyId, input.connectionId);
-      if (policy.generation !== input.connectionGeneration || policy.tenantId !== input.tenantId || policy.homeAccountId !== input.homeAccountId) throw new GovernanceError("operation_invalidated");
+      // Only a human-initiated evidence lookup can cross a reauthentication of the same account.
+      if ((policy.generation !== input.connectionGeneration && !(input.manualRecheck && policy.generation > input.connectionGeneration)) ||
+          policy.tenantId !== input.tenantId || policy.homeAccountId !== input.homeAccountId) throw new GovernanceError("operation_invalidated");
       const context = this.#context({ identity: input, connectionId: input.connectionId, policy, assertCurrent: async () => {} });
       const folder = await this.#receiptFolder(context, input, policy);
       return findTaskMailReceipt(context, folder, input.operationId, input.reservedAt,
-        input.intentHash ? { connectionId: input.connectionId, hash: input.intentHash } : undefined);
+        input.intentHash ? { connectionId: input.connectionId, hash: input.intentHash } : undefined, input.internetMessageId);
     });
   }
 

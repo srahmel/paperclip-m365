@@ -9,7 +9,7 @@ import { GovernanceService } from "../src/governance/governance-service.js";
 import { taskMailApprovalKey } from "../src/governance/task-mail-settings.js";
 import { registerTaskMail } from "../src/governance/task-mail.js";
 import { companyMailReadBinding, type ConnectionPolicy, type GovernanceStore, type OperationRecord } from "../src/governance/types.js";
-import { authorizePolicy, validatePolicy } from "../src/governance/policy.js";
+import { authorizePolicy, canonicalJson, validatePolicy } from "../src/governance/policy.js";
 import type { ConnectionManager } from "../src/auth/connection-manager.js";
 import type { HttpRequest } from "../src/graph/types.js";
 
@@ -37,6 +37,10 @@ function fixture() {
     getPolicy: async (company, connection) => company === companyId && connection === connectionId ? structuredClone(policy) : null,
     setPolicy: async () => false,
     insertOperation: async (record) => { records.set(record.id, structuredClone(record)); return true; },
+    taskMailMatches: async (company, issue, hashes) => [...records.values()].filter(row =>
+      row.companyId === company && row.issueId === issue && row.mailIntentHash && hashes.includes(row.mailIntentHash) &&
+      ((row.state === "pending" && Date.parse(row.expiresAt) > Date.now()) ||
+        ["approved", "executing", "succeeded", "unknown"].includes(row.state))).map(row => row.id),
     replacePendingTaskMail: async input => {
       const record = records.get(input.operationId);
       if (!record || record.companyId !== input.companyId || record.issueId !== input.issueId || record.state !== "pending" || record.snapshotHash !== input.expectedHash) return false;
@@ -79,6 +83,51 @@ function fixture() {
 }
 
 describe("real mail domain / host runtime / GraphClient seam", () => {
+  it("reuses equivalent requests without extending expiry, blocks completed sends and keeps real changes distinct", async () => {
+    const f = fixture();
+    const prepare = async (extra: object) => {
+      const change = await createMailModule().prepare("mail-prepare-send", { connectionId, message: {
+        to: message.to, subject: message.subject, bodyText: message.bodyText, ...extra,
+      } }, { assertCurrent: async () => {} } as Parameters<ReturnType<typeof createMailModule>["prepare"]>[2]);
+      return f.service.prepare({ identity, connectionId, ...change, issueId });
+    };
+    const original = await prepare({});
+    expect(await prepare({ cc: [], bcc: [], attachments: [] })).toEqual(original);
+    const row = f.records.get(original.id)!;
+    const preview = await f.service.preview({ companyId, operationId: original.id, issueId, userId: "approver" });
+    const payload = preview.snapshot.payload as { message: object };
+    const legacy = { ...payload, message: { ...payload.message, bccRecipients: [] } };
+    row.mailIntentHash = createHash("sha256").update(canonicalJson({ connectionId, payload: legacy })).digest("hex");
+    expect((await prepare({ bcc: [] })).id).toBe(original.id);
+    for (const extra of [{ cc: message.cc }, { bcc: message.bcc }, { attachments: message.attachments },
+      { bodyText: "Other body" }, { subject: "Other" }, { to: ["elsewhere@example.test"] }]) {
+      expect((await prepare(extra)).id).not.toBe(original.id);
+    }
+    for (const state of ["executing", "succeeded", "unknown"] as const) {
+      row.state = state;
+      await expect(prepare({})).rejects.toThrow("operation_invalidated");
+    }
+    row.state = "pending";
+    f.policy.generation++;
+    await expect(prepare({})).rejects.toThrow("operation_invalidated");
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it("permits an explicit receipt-only recheck across reauthentication of the same account, never another mailbox", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:sent"] });
+    const request = { ...identity, connectionId, connectionGeneration: 1, tenantId: "tenant", homeAccountId: "account",
+      operationId: issueId, reservedAt: new Date().toISOString() };
+    f.policy.generation = 2;
+    await expect(f.runtime.findMailReceipt(request)).rejects.toThrow("operation_invalidated");
+    for (const change of [{ tenantId: "other" }, { homeAccountId: "other" }]) {
+      await expect(f.runtime.findMailReceipt({ ...request, ...change, manualRecheck: true })).rejects.toThrow("operation_invalidated");
+    }
+    expect(f.send).not.toHaveBeenCalled();
+    f.send.mockImplementation(async req => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(
+      req.url.includes("/messages?") ? { value: [] } : { id: "sent" })) }));
+    await expect(f.runtime.findMailReceipt({ ...request, manualRecheck: true })).resolves.toBeNull();
+    expect(f.send.mock.calls.map(([r]) => r.method)).toEqual(["GET", "GET"]);
+  });
   it.each([{ configuredMinutes: null, days: 7 }, { configuredMinutes: 4320, days: 3 }])("keeps a verified reply draft pending for $days days until the human sends it", async ({ configuredMinutes, days }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
@@ -105,7 +154,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       const json = (data: unknown, status = 200) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(data)) });
       if (pathname === "/v1.0/me/mailFolders/drafts") return json({ id: "drafts" });
       if (pathname === "/v1.0/me/mailFolders/sentitems") return json({ id: "sent" });
-      if (pathname === "/v1.0/me/mailFolders/sent/messages") return json({ value: sent ? [{ id: "reply", isDraft: false, sentDateTime: new Date().toISOString() }] : [] });
+      if (pathname === "/v1.0/me/mailFolders/sent/messages") return json({ value: sent ? [{ id: "reply", parentFolderId: "sent", isDraft: false, sentDateTime: new Date().toISOString() }] : [] });
       if (pathname === "/v1.0/me/messages/reply/send") {
         expect(request.method).toBe("POST");
         expect(request.body).toBeUndefined();
@@ -144,6 +193,24 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const operation = prepared.data as unknown as OperationRecord;
     const expiry = Date.now() + days * 24 * 60 * 60_000;
     expect(Date.parse(operation.expiresAt)).toBe(expiry);
+    const human = { companyId, actor: { type: "user" as const, userId: "approver" } };
+    registerTaskMail({ ctx, governance: f.service, runtime: f.runtime, registerAction: ctx.actions.register,
+      authorizeHuman: async () => ({ companyId, userId: "approver" }), track: work => work() });
+    const target = { issueId, operationId: operation.id, snapshotHash: operation.snapshotHash };
+    const task = { id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId };
+    vi.mocked(ctx.issues.get).mockResolvedValue({ ...task, status: "done" } as Issue);
+    await expect(f.harness.performAction("task-mail-verify-draft", target, human)).resolves.toMatchObject({ current: true });
+    for (const action of ["task-mail-send", "task-mail-preview", "task-mail-reject"]) {
+      await expect(f.harness.performAction(action, target, human)).rejects.toThrow("operation_invalidated");
+    }
+    vi.mocked(ctx.issues.get).mockResolvedValue({ ...task, status: "in_review" } as Issue);
+    change++;
+    await expect(f.harness.performAction("task-mail-verify-draft", target, human)).resolves.toMatchObject({ current: false });
+    await expect(f.harness.performAction("task-mail-preview", target, human)).rejects.toThrow("operation_invalidated");
+    change--;
+    vi.setSystemTime(expiry);
+    await expect(f.harness.performAction("task-mail-send", target, human)).rejects.toThrow("operation_expired");
+    expect(sent).toBe(false);
     vi.setSystemTime(expiry - 60_000);
     const preview = await f.service.preview({ companyId, operationId: operation.id, issueId, userId: "approver" });
     expect(preview.snapshot.payload).toMatchObject({ version: 2, message: { bodyText: "New text", attachments: [{ name: "offer.pdf" }] } });
@@ -182,7 +249,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
         } });
         return { status: 202, headers: {}, body: new Uint8Array() };
       }
-      const data = url.pathname.endsWith("/messages") ? { value: [{ isDraft: false, sentDateTime: sentAt,
+      const data = url.pathname.endsWith("/messages") ? { value: [{ id: "sent-message", parentFolderId: "sent", isDraft: false, sentDateTime: sentAt,
         internetMessageHeaders: [{ name: taskMailHeader.toUpperCase(), value: receiptId }] }] } : { id: "sent" };
       return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(data)) };
     });
@@ -236,7 +303,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     expect(postCount).toBe(1);
 
     const row = { id: operation.id, company_id: companyId, issue_id: issueId, run_id: identity.runId, agent_id: agentId, project_id: identity.projectId,
-      connection_id: connectionId, connection_generation: 1, tenant_id: "tenant", home_account_id: "account", state: "succeeded", reserved_at: sentAt, mail_receipt_status: null };
+      connection_id: connectionId, connection_generation: "1", tenant_id: "tenant", home_account_id: "account", state: "succeeded", reserved_at: sentAt, mail_receipt_status: null };
     const query = vi.spyOn(ctx.db, "query").mockResolvedValue([row]);
     const execute = vi.spyOn(ctx.db, "execute").mockResolvedValue({ rowCount: 1 });
     const wake = vi.spyOn(ctx.issues, "requestWakeup").mockImplementation(async () => {

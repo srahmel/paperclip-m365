@@ -61,6 +61,13 @@ async function checkMail(page) {
   assert.equal(focus, "solid", "Keyboard focus is missing on Send");
   await dialog.getByRole("button", { name: "Schließen" }).click();
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Opening the preview executed an action");
+  const panel = page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
+  await panel.getByText("Frühere Anfragen (2)").click();
+  await panel.getByText(/Aufgabe abgeschlossen oder abgebrochen/).waitFor();
+  assert.equal(await panel.getByRole("button", { name: "E-Mail prüfen" }).count(), 1);
+  await panel.getByRole("button", { name: "Gesendete Elemente erneut prüfen" }).click();
+  await panel.getByText(/Versand in Gesendete Elemente bestätigt/).waitFor();
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Reconciliation must never dispatch a message");
 }
 
 async function checkSettings(page) {

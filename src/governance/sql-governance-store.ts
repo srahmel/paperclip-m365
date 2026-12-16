@@ -91,6 +91,22 @@ export class SqlGovernanceStore implements GovernanceStore {
     return rows[0] ? materialize(rows[0]) : null;
   }
 
+  async taskMailMatches(companyId: string, issueId: string, hashes: string[], retireExpired: boolean): Promise<string[]> {
+    if (!hashes.length || hashes.length > 8 || hashes.some(hash => !/^[a-f0-9]{64}$/.test(hash))) throw new GovernanceError("input_invalid");
+    const scope = `company_id=$1 AND issue_id=$2 AND mail_intent_hash IN (${hashes.map((_, i) => "$" + (i + 3)).join(",")})`;
+    const args = [companyId, issueId, ...hashes];
+    if (retireExpired) {
+      // Do not wait for the periodic retention job to release an expired unique key.
+      await this.#execute(`UPDATE ${this.#operations} SET state='expired',snapshot_envelope=NULL,
+        metadata_purge_after=expires_at+(metadata_purge_after-created_at),
+        audit=audit || jsonb_build_array(jsonb_build_object('state','expired','actorId','retention','at',now(),'correlationId',id::text))
+        WHERE ${scope} AND state='pending' AND expires_at<=now()`, args);
+    }
+    const rows = await this.#query(`SELECT id FROM ${this.#operations} WHERE ${scope}
+      AND ((state='pending' AND expires_at>now()) OR state IN ('approved','executing','succeeded','unknown')) LIMIT 2`, args);
+    return rows.map(row => String(row.id));
+  }
+
   async replacePendingTaskMail(input: Parameters<NonNullable<GovernanceStore["replacePendingTaskMail"]>>[0]): Promise<boolean> {
     return await this.#execute(`UPDATE ${this.#operations} AS operation SET snapshot_hash=$6,snapshot_envelope=$7::text::jsonb,mail_intent_hash=$8,
       audit=audit || jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$9::text))
@@ -150,8 +166,9 @@ export class SqlGovernanceStore implements GovernanceStore {
     return await this.#execute(`UPDATE ${this.#operations} SET state='invalidated',snapshot_envelope=NULL,
       decision_user_id=$3,decided_at=now(),completed_at=now(),metadata_purge_after=now()+(metadata_purge_after-created_at),
       audit=audit || jsonb_build_array(jsonb_build_object('state','invalidated','actorId',$3::text,'at',now(),'correlationId',$4::text))
-      WHERE company_id=$1 AND id=$2 AND state IN ('pending','approved') AND metadata_purged_at IS NULL`,
-      [input.companyId,input.operationId,input.userId,input.correlationId])===1;
+      WHERE company_id=$1 AND id=$2 AND state IN ('pending','approved') AND metadata_purged_at IS NULL
+        AND (issue_id IS NULL OR (issue_id=$5::uuid AND snapshot_hash=$6::text))`,
+      [input.companyId,input.operationId,input.userId,input.correlationId,input.issueId ?? null,input.snapshotHash ?? null])===1;
   }
 
   async recoverUncertain(companyId: string, olderThan: string): Promise<number> {

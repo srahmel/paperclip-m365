@@ -17,14 +17,21 @@ export async function resolveSentItems(ctx: DomainContext): Promise<string> {
   return wellKnown(ctx, "mailbox:self", "sentitems");
 }
 
-export async function findTaskMailReceipt(ctx: DomainContext, folder: string, operationId: string, reservedAt: string, draftIntent?: { connectionId: string; hash: string }): Promise<string | null> {
+export async function findTaskMailReceipt(ctx: DomainContext, folder: string, operationId: string, reservedAt: string,
+    draftIntent?: { connectionId: string; hash: string }, internetMessageId?: string): Promise<string | null> {
   const earliest = Date.parse(reservedAt) - 120_000;
+  const latest = Date.parse(reservedAt) + 60 * 60_000;
   if (!Number.isFinite(earliest)) throw invalid();
+  if (internetMessageId !== undefined && (typeof internetMessageId !== "string" || !/^<[^<>'\s\x00-\x1f]{1,998}>$/.test(internetMessageId))) throw invalid();
   let continuation: string | undefined;
+  let match: string | null = null;
   for (let page = 0; page < 5; page++) {
     const response = await ctx.request(folderResource(folder), {
       operationType: "mail-list-messages", method: "GET", path: `/me/mailFolders/${encodeURIComponent(folder)}/messages`, headers: prefer,
-      query: { "$select": "id,sentDateTime,isDraft,internetMessageHeaders", "$filter": `sentDateTime ge ${new Date(earliest).toISOString()}`, "$orderby": "sentDateTime desc", "$top": "50" },
+      query: { "$select": "id,parentFolderId,sentDateTime,isDraft,internetMessageHeaders,internetMessageId",
+        "$filter": internetMessageId ? `internetMessageId eq '${internetMessageId}'`
+          : `sentDateTime ge ${new Date(earliest).toISOString()} and sentDateTime le ${new Date(latest).toISOString()}`,
+        "$top": "50" },
       ...(continuation ? { continuation } : {}),
     });
     const messages = obj(response.data).value;
@@ -32,14 +39,19 @@ export async function findTaskMailReceipt(ctx: DomainContext, folder: string, op
     for (const raw of messages) {
       const message = obj(raw);
       const sentAt = typeof message.sentDateTime === "string" ? Date.parse(message.sentDateTime) : NaN;
-      if (message.isDraft !== false || sentAt < earliest || !Number.isFinite(sentAt)) continue;
-      if (draftIntent && typeof message.id === "string" && draftSendIntentHash(draftIntent.connectionId, message.id) === draftIntent.hash) return new Date(sentAt).toISOString();
-      if (!Array.isArray(message.internetMessageHeaders)) continue;
-      const headers = message.internetMessageHeaders.map(obj).filter(header => typeof header.name === "string" && header.name.toLowerCase() === taskMailHeader);
-      if (headers.length === 1 && headers[0]!.value === operationId) return new Date(sentAt).toISOString();
+      if ((internetMessageId && message.internetMessageId !== internetMessageId) || message.isDraft !== false ||
+          message.parentFolderId !== folder || typeof message.id !== "string" || !message.id ||
+          sentAt < earliest || sentAt > latest || !Number.isFinite(sentAt)) continue;
+      const sameDraft = draftIntent && draftSendIntentHash(draftIntent.connectionId, message.id) === draftIntent.hash;
+      const headers = Array.isArray(message.internetMessageHeaders) ? message.internetMessageHeaders.map(obj)
+        .filter(header => typeof header.name === "string" && header.name.toLowerCase() === taskMailHeader) : [];
+      if (!sameDraft && !headers.some(header => header.value === operationId)) continue;
+      // Neither a conflicting marker nor an incomplete search proves exactly one send.
+      if (match || headers.length > 1 || (headers.length === 1 && headers[0]!.value !== operationId)) return null;
+      match = new Date(sentAt).toISOString();
     }
     continuation = response.continuation;
-    if (!continuation) return null;
+    if (!continuation) return response.complete ? match : null;
   }
   return null;
 }
@@ -300,7 +312,7 @@ export async function saveDraft(ctx: DomainContext, raw: Record<string, unknown>
     throw error;
   }
 }
-async function reviewExistingDraft(ctx: DomainContext, folder: string, message: string) {
+export async function reviewExistingDraft(ctx: DomainContext, folder: string, message: string) {
   if (await wellKnown(ctx, "mailbox:self", "drafts") !== folder) throw new GovernanceError("permission_denied");
   const source = await getMeta(ctx, folder, message);
   if (!source.isDraft) throw new GovernanceError("operation_forbidden");

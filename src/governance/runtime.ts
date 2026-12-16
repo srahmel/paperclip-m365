@@ -147,7 +147,8 @@ export function registerGovernance(input: {
   });
   register("operation-invalidate", async (params, context) => {
     const human = await authorizeHuman(context);
-    return service.invalidate({ ...human,operationId: uuid(params.operationId) });
+    return service.invalidate({ ...human,operationId: uuid(params.operationId),
+      ...(params.issueId ? { issueId: uuid(params.issueId), snapshotHash: String(params.snapshotHash) } : {}) });
   });
   register("operation-maintenance", async (_params, context) => {
     const human = await authorizeHuman(context);
@@ -187,7 +188,14 @@ export function registerGovernance(input: {
           return { data: await service.getResult({ identity,operationId: uuid(params.operationId) }) };
         }
         if (declaration.name === "operation-get-status") {
-          return { data: await service.status({ identity, operationId: uuid(params.operationId) }) };
+          const operation = await service.status({ identity, operationId: uuid(params.operationId) });
+          if (operation.issueId && operation.state === "pending") {
+            const issue = await ctx.issues.get(operation.issueId, identity.companyId);
+            if (!issue || issue.id !== operation.issueId || issue.companyId !== identity.companyId ||
+                ["done", "cancelled"].includes(issue.status) || issue.assigneeAgentId !== identity.agentId ||
+                issue.projectId !== identity.projectId) return { data: { ...operation, state: "invalidated" } };
+          }
+          return { data: operation };
         }
         const policy = await service.getPolicy(identity.companyId, uuid(params.connectionId));
         if (!policy.bindings.some((binding) => (binding.agentId === identity.agentId || binding.agentId === COMPANY_MAIL_READ) && binding.rules.length > 0)) throw new GovernanceError("permission_denied");

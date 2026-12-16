@@ -7,7 +7,8 @@ import { OperationPreviewContent } from "./operation-preview.js";
 import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./task-mail-attachments.js";
 import { actionStyles, Button } from "./action-controls.js";
 
-type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState;
+type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState; snapshotHash?: string;
+  reason?: "closed" | "stale" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
 const dialogDivider = "1px solid var(--border, #808080)";
@@ -28,6 +29,11 @@ const copy = {
     title: "Microsoft 365 · E-Mail-Versand", review: "E-Mail prüfen", send: "Geprüfte Mail jetzt senden", reject: "Ablehnen", close: "Schließen",
     error: "Der aktuelle Versandstatus konnte nicht sicher gelesen oder geändert werden. Aktualisiere die Ansicht.", expires: "Freigabe möglich bis",
     unavailable: "Die verlinkte Versandfreigabe ist abgelaufen oder nicht verfügbar.",
+    closed: "Aufgabe abgeschlossen oder abgebrochen. Kein Versand möglich.",
+    assignment: "Die Zuweisung hat sich geändert. Kein Versand möglich.",
+    stale: "Die Verbindung oder Berechtigung hat sich geändert. Die bisherige Freigabe ist ungültig.",
+    recheck: "Gesendete Elemente erneut prüfen",
+    history: "Frühere Anfragen", unmatched: "Kein eindeutiger Versandnachweis gefunden. Es wurde nichts gesendet.",
     pending: "Wartet auf Versandfreigabe", approved: "Freigegeben", executing: "Versand läuft", rejected: "Abgelehnt", expired: "Freigabe abgelaufen", invalidated: "Anfrage ungültig",
     succeeded: "Von Microsoft angenommen. Prüfung in Gesendete Elemente läuft.", failed: "Versand fehlgeschlagen", unknown: "Versandstatus offen. Prüfung in Gesendete Elemente läuft.",
     confirmed: "Versand in Gesendete Elemente bestätigt", unconfirmed: "Versandstatus offen. Ein erneuter Versand könnte eine Doppelmail erzeugen.",
@@ -36,6 +42,11 @@ const copy = {
     title: "Microsoft 365 · Email sending", review: "Review email", send: "Send reviewed email now", reject: "Reject", close: "Close",
     error: "The current send status could not be read or changed safely. Refresh this view.", expires: "Review before",
     unavailable: "The linked approval has expired or is unavailable.",
+    closed: "Task closed or cancelled. Sending is disabled.",
+    assignment: "Assignment changed. Sending is disabled.",
+    stale: "The account or permissions changed. The previous request is invalid.",
+    recheck: "Check Sent Items again",
+    history: "Previous requests", unmatched: "No unique receipt found. No email was sent by this check.",
     pending: "Awaiting approval to send", approved: "Approved", executing: "Sending", rejected: "Rejected", expired: "Approval expired", invalidated: "Request invalidated",
     succeeded: "Accepted by Microsoft. Checking Sent Items.", failed: "Sending failed", unknown: "Send status uncertain. Checking Sent Items.",
     confirmed: "Sending confirmed in Sent Items", unconfirmed: "Send status uncertain. Sending again could produce a duplicate.",
@@ -55,12 +66,14 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   const getPreview = usePluginAction("task-mail-preview");
   const send = usePluginAction("task-mail-send");
   const reject = usePluginAction("task-mail-reject");
+  const recheck = usePluginAction("task-mail-recheck");
   const editAttachments = usePluginAction("task-mail-edit-attachments");
   const [rows, setRows] = useState<TaskMailRequest[] | null>(null);
   const [review, setReview] = useState<{ preview: OperationPreview; model: PreviewModel } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [unmatched, setUnmatched] = useState<string | null>(null);
   const [attachmentEdit, setAttachmentEdit] = useState(emptyAttachmentEdit);
   const busyRef = useRef(false);
   const generation = useRef(0);
@@ -79,7 +92,8 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
         if (!Array.isArray(next) || next.some(item => item.companyId !== companyId || item.issueId !== issueId)) throw new Error("scope_mismatch");
         if (active && generation.current === current) {
           setRows(next);
-          setReview(value => next.some(item => item.id === value?.preview.operation.id && item.state === "pending") ? value : null);
+          setReview(value => next.some(item => item.id === value?.preview.operation.id && item.state === "pending" &&
+            (!item.snapshotHash || item.snapshotHash === value.preview.snapshotHash)) ? value : null);
         }
       } catch {
         if (active && generation.current === current) { setRows([]); setReview(null); }
@@ -162,17 +176,32 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   }
 
   if (!rows?.length && !error && !showDialog) return null;
+  const previous = (item: TaskMailRequest) => ["invalidated", "expired", "rejected"].includes(item.state);
+  const history = rows?.filter(previous) ?? [];
   return <section className="m365-ui" aria-label={t.title}>
     <style>{actionStyles}</style>
     <h3>{t.title}</h3>
     {error && !showDialog && <p role="alert">{t.error}</p>}
-    {rows?.map(item => <article key={item.id}>
-      <p>{t[item.receiptStatus ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
+    {rows?.filter(item => !previous(item)).map(item => <article key={item.id}>
+      <p>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
+      {item.receiptStatus === "unconfirmed" && <Button disabled={busy} onClick={() => void run(async () => {
+        const current = generation.current;
+        const result = await recheck({ issueId, operationId: item.id }) as { issueId: string; operationId: string; confirmed: boolean };
+        if (result.issueId !== issueId || result.operationId !== item.id) throw new Error("scope_mismatch");
+        const next = await list({ issueId }) as TaskMailRequest[];
+        if (!Array.isArray(next) || next.some(row => row.companyId !== companyId || row.issueId !== issueId)) throw new Error("scope_mismatch");
+        if (generation.current === current) { setRows(next); setUnmatched(result.confirmed ? null : item.id); }
+      })}>{t.recheck}</Button>}
+      {item.receiptStatus === "unconfirmed" && unmatched === item.id && <p role="status">{t.unmatched}</p>}
       {item.state === "pending" && <>
         <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time></p>
         <Button disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</Button>
       </>}
     </article>)}
+    {history.length > 0 && <details>
+      <summary>{t.history} ({history.length})</summary>
+      {history.map(item => <p key={item.id}>{t[item.reason ?? item.state]} · <code>{item.id.slice(0, 8)}</code></p>)}
+    </details>}
     {showDialog && <dialog ref={dialogRef} aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}
       style={{ position: "fixed", inset: 0, margin: "auto", width: "min(44rem, calc(100% - 1rem))", maxHeight: "85dvh", overflow: "hidden", padding: 0,
         border: dialogDivider, borderRadius: "0.75rem", background: "var(--background, Canvas)", color: "var(--foreground, CanvasText)" }}>

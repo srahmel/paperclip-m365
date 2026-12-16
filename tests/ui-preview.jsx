@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SettingsPage } from "../src/ui/index.js";
 import { TaskMailPanel } from "../src/ui/task-mail-panel.js";
@@ -11,6 +11,7 @@ const connectionId = "22222222-2222-4222-8222-222222222222";
 const agentId = "11111111-1111-4111-8111-111111111111";
 const issueId = "44444444-4444-4444-8444-444444444444";
 function App() {
+  const checkedReceipt = useRef(false);
   const [companyId, setCompany] = useState(companyA), [denied, setDenied] = useState(false), [state, setState] = useState("pending"), [executions, setExecutions] = useState(0);
   const [revision, setRevision] = useState(1), [saved, setSaved] = useState(null);
   const [taskState, setTaskState] = useState("pending"), [receipt, setReceipt] = useState(null);
@@ -39,7 +40,16 @@ function App() {
   async function action(name, parameters) {
     if (denied) throw new Error("synthetic_permission_denied");
     const taskOperation = { ...operation, state: taskState, issueId, receiptStatus: receipt, sentAt: receipt ? new Date().toISOString() : null };
-    if (name === "task-mail-list") return companyId === companyA ? [taskOperation] : [];
+    if (name === "task-mail-list") return companyId === companyA ? [
+      taskOperation,
+      { ...taskOperation, id: "receipt", state: "succeeded", receiptStatus: checkedReceipt.current ? "confirmed" : "unconfirmed" },
+      { ...taskOperation, id: "closed", state: "invalidated", reason: "closed" },
+      { ...taskOperation, id: "expired", state: "expired" },
+    ] : [];
+    if (name === "task-mail-recheck" && parameters.operationId === "receipt") {
+      checkedReceipt.current = true;
+      return { issueId, operationId: "receipt", confirmed: true };
+    }
     const currentFiles = taskAttachments ?? snapshot.payload.message.attachments;
     if (name === "task-mail-preview") return taskPreview(taskOperation, currentFiles);
     if (name === "task-mail-attachment-options") return { companyId, issueId, files: [{ id: "file-a", name: "Aufgabendatei.txt", byteSize: 1 }] };
