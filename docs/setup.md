@@ -148,6 +148,20 @@ agents. Click **Start sign-in**, open the displayed Microsoft verification URL,
 enter the fresh code and sign in with the intended work account. Complete consent
 and wait for the plugin to confirm `connected`. Expired codes require a new attempt.
 
+The Paperclip user who completes Microsoft sign-in owns the connection for mail
+sending. For an existing connection without an owner, the intended owner must
+sign in to the same Microsoft account again before sending. Under **Send delegates
+for this account**, the owner can explicitly grant or revoke send access for active
+company users with connection management permission. The general approver list
+does not grant mail sending. Every send still requires an action-specific approval.
+Existing drafts with an explicit sender different from the connected sign-in
+address are not eligible for sending through this plugin.
+
+To delete a connection, select the account, load its status and confirm **Remove
+account from Paperclip**. This clears stored tokens and grants and prevents reuse
+of the old connection ID. It does not delete the Microsoft account or mailbox,
+revoke tenant-side consent, or erase operation history before normal retention.
+
 ## 4. Grant the agent access
 
 Microsoft consent and an installed plugin do not automatically grant agent access.

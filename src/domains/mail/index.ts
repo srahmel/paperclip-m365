@@ -9,7 +9,7 @@ const prefer = { Prefer: 'IdType="ImmutableId"' };
 export const taskMailHeader = "x-paperclip-m365-operation-id";
 const textPrefer = { Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"' };
 const META = "id,parentFolderId,changeKey,isDraft";
-const DETAIL = `${META},subject,body,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,hasAttachments`;
+const DETAIL = `${META},subject,body,from,sender,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,hasAttachments`;
 const LIST = `${META},subject,bodyPreview,from,receivedDateTime,hasAttachments`;
 const folderResource = (id: string) => `mail-folder:${id}`;
 
@@ -341,6 +341,11 @@ export async function reviewExistingDraft(ctx: DomainContext, folder: string, me
   const source = await getMeta(ctx, folder, message);
   if (!source.isDraft) throw new GovernanceError("operation_forbidden");
   const detail = await getDetail(ctx, folder, message, source);
+  for (const field of [detail.from, detail.sender]) {
+    if (field == null) continue;
+    const explicitAddress = address(obj(obj(field).emailAddress).address).toLowerCase();
+    if (explicitAddress !== ctx.accountUsername?.toLowerCase()) throw new GovernanceError("operation_forbidden");
+  }
   const body = obj(detail.body);
   if (String(body.contentType).toLowerCase() !== "text") throw invalid();
   const extract = (value: unknown) => {

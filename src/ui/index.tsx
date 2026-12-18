@@ -30,6 +30,7 @@ type PublicConnection = {
   tenantId: string | null;
   accountUsername: string | null;
   status: string;
+  generation: number;
   errorCode: string | null;
   tokenCheck?: string;
   updatedAt: string;
@@ -60,6 +61,7 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
   const startSignIn = usePluginAction("start-sign-in");
   const loadStatus = usePluginAction("connection-status");
   const disconnect = usePluginAction("disconnect");
+  const removeConnection = usePluginAction("connection-remove");
   const reactivate = usePluginAction("reactivate");
   const loadAuthenticationSession = usePluginAction("authentication-session-status");
   const [connectionId, setConnectionId] = useState("");
@@ -69,6 +71,8 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
   const [shareable, setShareable] = useState(false);
   const [connection, setConnection] = useState<PublicConnection | null>(null);
   const [actionError, setActionError] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const [matrixRevision, setMatrixRevision] = useState(0);
   const [, setAuthenticationSession] = useState<AuthenticationSession | null>(null);
   const [challenge, setChallenge] = useState<AuthenticationChallenge | null>(null);
   const [authenticationPoller] = useState(() => new AuthenticationPoller());
@@ -85,6 +89,7 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
     setChallenge(null);
     setConnection(null);
     setConnectionId("");
+    setRemoved(false);
     setAppReady(false);
   }, [context.companyId, actionEpoch, authenticationPoller]);
 
@@ -164,6 +169,22 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
     await run(() => disconnect({ connectionId }));
   }
 
+  async function removeSelectedConnection(target: PublicConnection) {
+    if (target.id !== connectionId || !window.confirm(locale.startsWith("de")
+      ? `„${target.displayName}“ dauerhaft aus Paperclip entfernen? Zugangsdaten und Berechtigungen werden gelöscht. Das Microsoft-Konto bleibt bestehen.`
+      : `Permanently remove “${target.displayName}” from Paperclip? Stored credentials and grants will be deleted. The Microsoft account will remain.`)) return;
+    const generation = actionEpoch.start();
+    authenticationPoller.stop();
+    setAuthenticationSession(null); setChallenge(null); setActionError(false); setRemoved(false);
+    try {
+      await removeConnection({ connectionId: target.id, generation: target.generation, confirm: true });
+      if (!actionEpoch.isCurrent(generation)) return;
+      setConnection(null); setConnectionId(""); setRemoved(true); setMatrixRevision(value => value + 1);
+    } catch {
+      if (actionEpoch.isCurrent(generation)) setActionError(true);
+    }
+  }
+
   return (
     <div className="m365-ui m365-settings">
       <style>{settingsStyles + actionStyles}</style>
@@ -173,7 +194,8 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
       </header>
       {context.companyId && <MailInbox key={JSON.stringify([context.companyId, context.userId])}
         companyId={context.companyId} prefix={context.companyPrefix} locale={locale} />}
-      {context.companyId ? <AccountAccessMatrix key={`matrix:${context.companyId}`} companyId={context.companyId} locale={locale} onSelect={(id) => { setConnectionId(id); void run(() => loadStatus({ connectionId: id })); }} /> : null}
+      {context.companyId ? <AccountAccessMatrix key={`matrix:${context.companyId}:${matrixRevision}`} companyId={context.companyId} locale={locale} onSelect={(id) => { setRemoved(false); setConnectionId(id); void run(() => loadStatus({ connectionId: id })); }} /> : null}
+      {removed ? <p role="status">{locale.startsWith("de") ? "Konto aus Paperclip entfernt." : "Account removed from Paperclip."}</p> : null}
       {context.companyId ? <details><summary>{locale.startsWith("de") ? "Versandfreigaben" : "Mail approvals"}</summary>
         <TaskMailSettings key={context.companyId} locale={locale} />
       </details> : null}
@@ -223,6 +245,9 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
           ? "Eine erneute Anmeldung macht bisherige Versandfreigaben ungültig. Prüfe offene Vorgänge vorher. Bei einem vorübergehenden Zugriffslimit warte eine Minute und prüfe den Status erneut."
           : "Signing in again invalidates prior send approvals. Check open requests first. For temporary rate limits, wait one minute and check the status again."}</p>
         <details><summary>{t.disconnect}</summary><p className="m365-hint">{t.disconnectHelp}</p><Button variant="danger" onClick={() => { void disconnectConnection(); }}>{t.disconnect}</Button></details>
+        {connection?.id === connectionId ? <Button variant="danger" onClick={() => { void removeSelectedConnection(connection); }}>
+          {locale.startsWith("de") ? "Konto aus Paperclip entfernen" : "Remove account from Paperclip"}
+        </Button> : null}
       </details>
       {challenge ? (
         <section>
@@ -240,7 +265,7 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
       ) : null}
       </section></details>
       {context.companyId && connectionId ? <details><summary>{locale.startsWith("de") ? "Aktionsfreigaben und Kontoeinrichtung" : "Action approvals and account setup"}</summary><GovernancePanel
-        key={`${context.companyId}:${connectionId}`} companyId={context.companyId} connectionId={connectionId} locale={locale}
+        key={`${context.companyId}:${connectionId}:${context.userId}`} companyId={context.companyId} connectionId={connectionId} locale={locale} userId={context.userId}
       /></details> : null}
       <details><summary>{t.technicalHeading}</summary>
         {data ? <dl><dt>Plugin version</dt><dd>{data.version}</dd><dt>Worker status</dt><dd>{data.status}</dd><dt>Microsoft integration</dt><dd>{data.microsoftIntegration}</dd></dl> : null}

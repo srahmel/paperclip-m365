@@ -7,6 +7,7 @@ import { editTaskMailAttachments } from "../domains/mail/index.js";
 import { listTaskAttachments, readTaskAttachments } from "../domains/mail/task-attachments.js";
 import { MAX_MAIL_ATTACHMENTS } from "../domains/mail/attachment-limits.js";
 import { DEFAULT_TASK_MAIL_APPROVAL_MINUTES, isTaskMailApprovalMinutes, taskMailApprovalKey } from "./task-mail-settings.js";
+import { mailSenderSql } from "./sql-governance-store.js";
 
 const finishedStates = "('succeeded', 'unknown', 'failed', 'rejected', 'expired')";
 const receiptWindowMs = 60 * 60_000;
@@ -81,12 +82,12 @@ export function registerTaskMail(input: {
           OR o.snapshot_envelope IS NULL THEN 'stale'
         WHEN $3::boolean THEN 'closed'
         WHEN o.agent_id IS DISTINCT FROM $4::uuid OR o.project_id IS DISTINCT FROM $5::uuid THEN 'assignment'
-        WHEN c.status<>'connected' OR NOT (c.policy_approver_user_ids ? $6::text) THEN 'unavailable'
+        WHEN c.status<>'connected' THEN 'unavailable'
         ELSE NULL END AS reason,
       o.expires_at AS "expiresAt", o.mail_receipt_status AS "receiptStatus", o.mail_sent_at AS "sentAt"
       FROM ${operations} AS o LEFT JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
       WHERE o.company_id=$1 AND o.issue_id=$2 AND o.operation_type='mail-send'
-        AND c.policy_approver_user_ids ? $6::text
+        AND ${mailSenderSql("c", "$6::text")}
         AND (o.state='pending' OR o.id IN (SELECT id FROM ${operations}
           WHERE company_id=$1 AND issue_id=$2 AND state<>'pending' ORDER BY created_at DESC,id LIMIT 100))
         ${pendingOnly ? "AND o.state='pending' AND o.expires_at>now()" : ""}
@@ -120,7 +121,7 @@ export function registerTaskMail(input: {
       FROM ${operations} AS o JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
       WHERE o.company_id=$1 AND o.operation_type='mail-send' AND o.issue_id IS NOT NULL
         AND o.state='pending' AND o.expires_at>now() AND c.status='connected'
-        AND c.policy_approver_user_ids ? $2::text`, [companyId, userId]);
+        AND ${mailSenderSql("c", "$2::text")}`, [companyId, userId]);
     const entries = [];
     for (const { issueId } of tasks) {
       const issue = await ctx.issues.get(issueId, companyId);

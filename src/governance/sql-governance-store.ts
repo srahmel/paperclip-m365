@@ -3,6 +3,10 @@ import { GovernanceError, type ConnectionPolicy, type GovernanceStore, type Oper
 
 type Row = Record<string, unknown>;
 
+export function mailSenderSql(connection: string, user: string) {
+  return `(${connection}.owner_user_id IS NOT NULL AND (${connection}.owner_user_id=${user} OR ${connection}.mail_delegate_user_ids ? ${user}))`;
+}
+
 export class SqlGovernanceStore implements GovernanceStore {
   readonly #db: PluginDatabaseClient;
   readonly #connections: string;
@@ -25,22 +29,37 @@ export class SqlGovernanceStore implements GovernanceStore {
 
   async getPolicy(companyId: string, connectionId: string): Promise<ConnectionPolicy | null> {
     const rows = await this.#query(`SELECT company_id,id,policy_revision,generation,status,shareable,
-      policy_bindings,policy_approver_user_ids,tenant_id,home_account_id FROM ${this.#connections} WHERE company_id=$1 AND id=$2`, [companyId, connectionId]);
+      policy_bindings,policy_approver_user_ids,tenant_id,home_account_id,owner_user_id,mail_delegate_user_ids,account_username
+      FROM ${this.#connections} WHERE company_id=$1 AND id=$2 AND deleted_at IS NULL`, [companyId, connectionId]);
     const row = rows[0];
     return row ? {
       companyId: String(row.company_id), connectionId: String(row.id), revision: Number(row.policy_revision),
       generation: Number(row.generation), status: String(row.status), shareable: Boolean(row.shareable),
       tenantId: row.tenant_id as string | null, homeAccountId: row.home_account_id as string | null,
       bindings: row.policy_bindings as ConnectionPolicy["bindings"], approverUserIds: row.policy_approver_user_ids as string[],
+      ownerUserId: (row.owner_user_id ?? null) as string | null, mailDelegateUserIds: (row.mail_delegate_user_ids ?? []) as string[],
+      accountUsername: (row.account_username ?? null) as string | null,
     } : null;
   }
 
   async setPolicy(input: Parameters<GovernanceStore["setPolicy"]>[0]): Promise<boolean> {
     return await this.#execute(`UPDATE ${this.#connections} SET policy_revision=policy_revision+1,
       policy_bindings=$4::text::jsonb, policy_approver_user_ids=$5::text::jsonb, policy_changed_by=$6,policy_changed_at=now()
-      WHERE company_id=$1 AND id=$2 AND policy_revision=$3
+      WHERE company_id=$1 AND id=$2 AND policy_revision=$3 AND deleted_at IS NULL
         AND (shareable=TRUE OR jsonb_array_length($4::text::jsonb)<=1)`,
     [input.companyId,input.connectionId,input.expectedRevision,JSON.stringify(input.bindings),JSON.stringify(input.approverUserIds),input.actorId]) === 1;
+  }
+
+  async setMailDelegates(companyId: string, connectionId: string, revision: number, owner: string, delegates: string[]): Promise<boolean> {
+    return await this.#execute(`UPDATE ${this.#connections} SET mail_delegate_user_ids=$5::text::jsonb,
+      policy_revision=policy_revision+1, policy_changed_by=$4, policy_changed_at=now()
+      WHERE company_id=$1 AND id=$2 AND policy_revision=$3 AND owner_user_id=$4 AND deleted_at IS NULL`,
+    [companyId, connectionId, revision, owner, JSON.stringify(delegates)]) === 1;
+  }
+
+  #approver(user: string) {
+    return `AND (CASE WHEN operation.operation_type='mail-send' THEN ${mailSenderSql("authority", user)}
+      ELSE authority.policy_approver_user_ids ? ${user} END)`;
   }
 
   #permission(connection: string, operation: string): string {
@@ -112,7 +131,7 @@ export class SqlGovernanceStore implements GovernanceStore {
       audit=audit || jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$9::text))
       WHERE company_id=$1 AND id=$2 AND issue_id=$3 AND operation_type='mail-send' AND snapshot_hash=$5
         AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL AND snapshot_envelope IS NOT NULL
-        AND ${this.#authority("AND authority.policy_approver_user_ids ? $4::text")}`,
+        AND ${this.#authority(this.#approver("$4::text"))}`,
     [input.companyId,input.operationId,input.issueId,input.userId,input.expectedHash,input.snapshotHash,
       JSON.stringify(input.envelope),input.mailIntentHash,input.correlationId]) === 1;
   }
@@ -131,7 +150,7 @@ export class SqlGovernanceStore implements GovernanceStore {
       metadata_purge_after=CASE WHEN $5::text='rejected' THEN now()+(metadata_purge_after-created_at) ELSE metadata_purge_after END,
       audit=audit || jsonb_build_array(jsonb_build_object('state',$5::text,'actorId',$4::text,'at',now(),'correlationId',$6::text))
       WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL
-        AND snapshot_envelope IS NOT NULL AND ${this.#authority("AND authority.policy_approver_user_ids ? $4::text")}`,
+        AND snapshot_envelope IS NOT NULL AND ${this.#authority(this.#approver("$4::text"))}`,
     [input.companyId,input.operationId,input.snapshotHash,input.userId,state,input.correlationId]) === 1;
   }
 
@@ -143,14 +162,14 @@ export class SqlGovernanceStore implements GovernanceStore {
           jsonb_build_object('state','executing','actorId','executor','at',now(),'correlationId',$5::text))
         WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND issue_id=$6::uuid AND operation_type='mail-send'
           AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL AND snapshot_envelope IS NOT NULL
-          AND ${this.#authority("AND authority.policy_approver_user_ids ? $7::text")}`,
+          AND ${this.#authority(this.#approver("$7::text"))}`,
       [input.companyId,input.operationId,input.snapshotHash,input.executorNonce,input.correlationId,input.taskApproval.issueId,input.taskApproval.userId]) === 1;
     }
     return await this.#execute(`UPDATE ${this.#operations} AS operation SET state='executing',executor_nonce=$4,reserved_at=now(),
       audit=audit || jsonb_build_array(jsonb_build_object('state','executing','actorId','executor','at',now(),'correlationId',$5::text))
       WHERE company_id=$1 AND id=$2 AND snapshot_hash=$3 AND issue_id IS NULL AND state='approved' AND expires_at>now() AND metadata_purged_at IS NULL
         AND snapshot_envelope IS NOT NULL AND decision_user_id IS NOT NULL
-        AND ${this.#authority("AND authority.policy_approver_user_ids ? operation.decision_user_id")}`,
+        AND ${this.#authority(this.#approver("operation.decision_user_id"))}`,
     [input.companyId,input.operationId,input.snapshotHash,input.executorNonce,input.correlationId]) === 1;
   }
 

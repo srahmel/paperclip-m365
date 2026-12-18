@@ -78,7 +78,7 @@ const store = new SqlGovernanceStore(database());
 before(async () => {
   await sql.unsafe(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
   await sql.unsafe(`CREATE SCHEMA "${namespace}"`);
-  for (const migration of ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql", "009_task_mail_receipts.sql"]) {
+  for (const migration of ["001_scaffold_metadata.sql", "002_auth_connections.sql", "003_atomic_cache_state.sql", "004_governed_operations.sql", "005_private_operation_results.sql", "006_telemetry.sql", "007_projectless_operations.sql", "008_account_access.sql", "009_task_mail_receipts.sql", "010_mailbox_ownership.sql"]) {
     if (migration === "008_account_access.sql") {
       await sql.unsafe(`INSERT INTO "${namespace}".connections
         (company_id,id,display_name,expected_tenant_id,status,created_at,updated_at,policy_bindings)
@@ -102,8 +102,8 @@ async function fixture(shareable = false, projectId: string | null = randomUUID(
   const tenantId = randomUUID();
   const homeAccountId = `synthetic-account-${randomUUID()}`;
   await sql.unsafe(`INSERT INTO "${namespace}".connections
-    (company_id,id,display_name,expected_tenant_id,tenant_id,home_account_id,status,created_at,updated_at)
-    VALUES($1,$2,'Synthetic governance',$3,$3,$4,'connected',now(),now())`, [companyId,connectionId,tenantId,homeAccountId]);
+    (company_id,id,display_name,expected_tenant_id,tenant_id,home_account_id,status,created_at,updated_at,owner_user_id)
+    VALUES($1,$2,'Synthetic governance',$3,$3,$4,'connected',now(),now(),$5)`, [companyId,connectionId,tenantId,homeAccountId,userId]);
   if (shareable) await sql.unsafe(`UPDATE "${namespace}".connections SET shareable=TRUE WHERE company_id=$1 AND id=$2`, [companyId,connectionId]);
   assert.equal(await store.setPolicy({ companyId,connectionId,expectedRevision: 0,
     bindings: [{ agentId,rules: [{ operationType: "mail-send",resources: ["folder-a"] }] }],approverUserIds: [userId],actorId: userId }), true);

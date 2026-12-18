@@ -63,6 +63,25 @@ export function registerGovernance(input: {
     const human = await authorizeHuman(context);
     return service.getPolicy(human.companyId, uuid(params.connectionId));
   });
+  register("mail-delegates-set", async (params, context) => {
+    const { companyId, userId } = await authorizeHuman(context);
+    const connectionId = uuid(params.connectionId);
+    const revision = Number(params.expectedRevision);
+    if (!Number.isSafeInteger(params.expectedRevision) || revision < 0 || !Array.isArray(params.userIds) || params.userIds.length > 100 ||
+      params.userIds.some(id => typeof id !== "string" || !id.length || id.length > 128)) throw new GovernanceError("input_invalid");
+    const current = await service.getPolicy(companyId, connectionId);
+    if (current.ownerUserId !== userId) throw new GovernanceError("approval_forbidden");
+    if (current.revision !== revision) throw new GovernanceError("policy_conflict");
+    const delegates = [...new Set(params.userIds as string[])].filter(id => id !== userId);
+    if (delegates.length) {
+      const members = await ctx.access.members.list({ companyId });
+      if (delegates.some(id => !members.some(member => member.companyId === companyId && member.principalType === "user" &&
+        member.principalId === id && member.status === "active" && member.grants.some(grant => grant.scope === null &&
+          ["tools:manage_connections", "tools:admin"].includes(grant.permissionKey))))) throw new GovernanceError("approver_unavailable");
+    }
+    if (!await new SqlGovernanceStore(ctx.db).setMailDelegates(companyId, connectionId, revision, userId, delegates)) throw new GovernanceError("policy_conflict");
+    return service.getPolicy(companyId, connectionId);
+  });
   register("policy-set", async (params, context) => {
     const human = await authorizeHuman(context);
     const connectionId = uuid(params.connectionId);
@@ -144,7 +163,7 @@ export function registerGovernance(input: {
   register("operation-execute", async (params, context) => {
     const human = await authorizeHuman(context);
     // This separate stage only consumes a persisted approval. No payload enters from this action.
-    return service.execute({ companyId: human.companyId, operationId: uuid(params.operationId) });
+    return service.execute({ ...human, operationId: uuid(params.operationId) });
   });
   register("operation-invalidate", async (params, context) => {
     const human = await authorizeHuman(context);

@@ -204,14 +204,15 @@ export class GovernanceService {
     return publicOperation(await this.#find(input.companyId, input.operationId));
   }
 
-  async execute(input: { companyId: string; operationId: string; taskApproval?: { issueId: string; userId: string; snapshotHash: string; assertIssue: (agentId: string, projectId: string | null) => Promise<void> } }): Promise<PublicOperation> {
+  async execute(input: { companyId: string; operationId: string; userId?: string; taskApproval?: { issueId: string; userId: string; snapshotHash: string; assertIssue: (agentId: string, projectId: string | null) => Promise<void> } }): Promise<PublicOperation> {
     if (!this.#executor) throw new GovernanceError("executor_unavailable");
-    const { taskApproval, ...operation } = input;
+    const { taskApproval, userId, ...operation } = input;
     const record = await this.#find(input.companyId, input.operationId);
     if (record.issueId !== taskApproval?.issueId) throw new GovernanceError("operation_not_found");
     if (taskApproval && taskApproval.snapshotHash !== record.snapshotHash) throw new GovernanceError("snapshot_mismatch");
     const approver = taskApproval?.userId ?? record.decisionUserId;
     if (record.state !== (taskApproval ? "pending" : "approved") || !approver) throw new GovernanceError("operation_state_invalid");
+    if (record.operationType === "mail-send" && !taskApproval && userId !== approver) throw new GovernanceError("approval_forbidden");
     await this.#currentPolicy(record, approver);
     if (taskApproval) {
       await this.#uniqueTaskIntent(await this.#snapshot(record), record.id);
@@ -359,7 +360,10 @@ export class GovernanceService {
     authorizePolicy(policy, record, record.operationType, record.resource);
     if (policy.revision !== record.policyRevision || policy.generation !== record.connectionGeneration ||
         policy.tenantId !== record.tenantId || policy.homeAccountId !== record.homeAccountId) throw new GovernanceError("operation_invalidated");
-    if (!policy.approverUserIds.includes(approver)) throw new GovernanceError("approval_forbidden");
+    const permitted = record.operationType === "mail-send"
+      ? !!policy.ownerUserId && (policy.ownerUserId === approver || policy.mailDelegateUserIds?.includes(approver))
+      : policy.approverUserIds.includes(approver);
+    if (!permitted) throw new GovernanceError("approval_forbidden");
     let authorized: boolean;
     try { authorized = await this.#authorizeApprover(record.companyId, approver); }
     catch { throw new GovernanceError("authorization_unavailable"); }

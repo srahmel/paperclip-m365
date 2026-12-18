@@ -25,7 +25,7 @@ const message = { subject: "Synthetic frozen subject", bodyText: "Synthetic froz
 function fixture() {
   const harness = createTestHarness({ manifest });
   vi.spyOn(harness.ctx.agents, "get").mockImplementation(async (id, company) => ({ id, companyId: company, status: "idle" } as Agent));
-  const policy: ConnectionPolicy = { companyId, connectionId, revision: 1, generation: 1, status: "connected", shareable: true, tenantId: "tenant", homeAccountId: "account", approverUserIds: ["approver"], bindings: [{ agentId, rules: [
+  const policy: ConnectionPolicy = { companyId, connectionId, revision: 1, generation: 1, status: "connected", shareable: true, tenantId: "tenant", homeAccountId: "account", approverUserIds: ["approver"], ownerUserId: "approver", bindings: [{ agentId, rules: [
     { operationType: "mail-list-folders", resources: ["mail-folder:drafts", "mailbox:self"] },
     { operationType: "mail-get-message", resources: ["mail-folder:inbox"] },
     { operationType: "mail-create-draft", resources: ["mail-folder:drafts"] },
@@ -79,6 +79,8 @@ function fixture() {
     expect(result).toHaveProperty("data"); return result.data as unknown as OperationRecord;
   };
   const approve = async (operation: OperationRecord) => service.decide({ companyId, operationId: operation.id, snapshotHash: operation.snapshotHash, userId: "approver", approve: true });
+  const execute = service.execute.bind(service);
+  service.execute = input => execute({ userId: "approver", ...input });
   return { harness, service, runtime, policy, token, send, observe, records, prepare, approve };
 }
 
@@ -139,7 +141,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     vi.spyOn(ctx.db, "query").mockImplementation(async (sql, args) => {
       expect(args?.[0]).toBe(companyId);
       expect(args?.at(-1)).toBe("approver");
-      expect(sql).toContain("policy_approver_user_ids ?");
+      expect(sql).toContain("mail_delegate_user_ids ?");
       if (sql.includes("SELECT DISTINCT")) return [{ issueId }];
       return [...f.records.values()].map(({ id, state, expiresAt, snapshotHash }) => ({
         companyId, id, issueId, expiresAt, state, snapshotHash, reason, sentAt: null,
@@ -189,7 +191,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       first.state = state;
       expect((await read(cache)).map(row => row.id)).toEqual([entries[1]!.id]);
     }
-    f.policy.approverUserIds = ["someone-else"];
+    f.policy.ownerUserId = "someone-else";
     expect(await read()).toEqual([]);
     expect(write).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled();
@@ -260,6 +262,8 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const attachment = { id: "pdf", name: "offer.pdf", size: file.length, isInline: false, contentType: "application/pdf", "@odata.type": "#microsoft.graph.fileAttachment" };
     let change = 1, attached = false, sent = false;
     let text = "Previous text";
+    let sender = "owner@example.test";
+    f.policy.accountUsername = sender;
     f.send.mockImplementation(async request => {
       const { pathname } = new URL(request.url);
       const json = (data: unknown, status = 200) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(data)) });
@@ -287,7 +291,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       }
       return json({ id: "reply", parentFolderId: "drafts", changeKey: `v${change}`, isDraft: true, subject: "Re: Offer",
         body: { contentType: "text", content: text }, toRecipients: [{ emailAddress: { address: "to@example.test" } }],
-        ccRecipients: [], bccRecipients: [] });
+        ccRecipients: [], bccRecipients: [], sender: { emailAddress: { address: sender } } });
     });
     const draft = { connectionId, issueId, folderId: "drafts", messageId: "reply" };
     const folderGrant = f.policy.bindings[0]!.rules.find(rule => rule.operationType === "mail-list-folders")!;
@@ -302,6 +306,10 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       .resolves.toMatchObject({ data: { attachmentId: "pdf", changeKey: "v3", verified: true } });
     expect(f.send.mock.calls.filter(([req]) => req.method === "POST")).toHaveLength(1);
     folderGrant.resources.push("mailbox:self");
+    sender = "other@example.test";
+    await expect(f.harness.executeTool("mail-prepare-send-draft", draft, identity)).resolves.toMatchObject({ error: "operation_forbidden" });
+    expect(sent).toBe(false);
+    sender = "OWNER@example.test";
     const prepared = await f.harness.executeTool("mail-prepare-send-draft", draft, identity);
     expect(prepared).toHaveProperty("data");
     const operation = prepared.data as unknown as OperationRecord;

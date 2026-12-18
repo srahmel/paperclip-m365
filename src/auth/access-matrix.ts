@@ -20,7 +20,7 @@ export async function loadAccessMatrix(ctx: PluginContext, companyId: string): P
       policy_revision: number; policy_bindings: AgentBinding[]; account_access_rules: PermissionRule[];
     }>(`SELECT id,display_name,account_username,expected_tenant_id,status,shareable,
       policy_revision,policy_bindings,account_access_rules FROM "${ctx.db.namespace}"."connections"
-      WHERE company_id=$1 ORDER BY display_name,id LIMIT 101`, [companyId]),
+      WHERE company_id=$1 AND deleted_at IS NULL ORDER BY display_name,id LIMIT 101`, [companyId]),
     ctx.agents.list({ companyId, limit: 101, offset: 0 }),
   ]);
   return {

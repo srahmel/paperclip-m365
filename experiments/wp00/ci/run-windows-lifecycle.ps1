@@ -187,14 +187,14 @@ try {
         (Join-Path $Repo 'tests/sql-connection-store.postgres.integration.ts') 2>&1 |
         Tee-Object -FilePath (Join-Path $evidence 'wp02-postgresql.tap')
     if ($LASTEXITCODE -ne 0) { throw 'Windows WP02 PostgreSQL integration failed' }
-    Assert-TapCounts (Join-Path $evidence 'wp02-postgresql.tap') 6
+    Assert-TapCounts (Join-Path $evidence 'wp02-postgresql.tap') 7
 
     $phase = 'run-wp03-postgresql'
     & node --import $importUrls[0] --test --test-reporter=tap --test-timeout=120000 `
         (Join-Path $Repo 'tests/governance.postgres.integration.ts') 2>&1 |
         Tee-Object -FilePath (Join-Path $evidence 'wp03-postgresql.tap')
     if ($LASTEXITCODE -ne 0) { throw 'Windows WP03 PostgreSQL integration failed' }
-    Assert-TapCounts (Join-Path $evidence 'wp03-postgresql.tap') 12
+    Assert-TapCounts (Join-Path $evidence 'wp03-postgresql.tap') 16
 
     $phase = 'run-wp04-postgresql'
     & node --import $importUrls[0] --test --test-reporter=tap --test-timeout=120000 `

@@ -27,6 +27,8 @@ export function companyMailReadBinding(): AgentBinding {
 export interface ConnectionPolicy {
   companyId: string; connectionId: string; revision: number; generation: number;
   status: string; shareable: boolean; bindings: AgentBinding[]; approverUserIds: string[];
+  ownerUserId?: string | null; mailDelegateUserIds?: string[];
+  accountUsername?: string | null;
   tenantId: string | null; homeAccountId: string | null;
 }
 export interface AgentIdentity { companyId: string; agentId: string; runId: string; projectId: string | null }

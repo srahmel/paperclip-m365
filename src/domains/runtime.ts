@@ -224,7 +224,7 @@ export class DomainRuntime {
         return result as T;
       });
     };
-    return { request: (resource, request) => dispatch(resource, request, false),
+    return { accountUsername: base.policy.accountUsername, request: (resource, request) => dispatch(resource, request, false),
       download: (resource, request) => dispatch(resource, request, true),
       assertCurrent: () => this.#check({ ...base, resource: base.snapshot?.resource ?? "internal" }) };
   }

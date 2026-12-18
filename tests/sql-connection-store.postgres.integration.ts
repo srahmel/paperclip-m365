@@ -112,6 +112,9 @@ before(async () => {
     SELECT company_id,id,7,'aes-256-gcm','v1','synthetic-iv','synthetic-ciphertext','synthetic-tag'
     FROM "${namespace}".connections WHERE id <> '00000000-0000-4000-8000-000000000211'`);
   await applyMigration("003_atomic_cache_state.sql");
+  await applyMigration("004_governed_operations.sql");
+  await applyMigration("008_account_access.sql");
+  await applyMigration("010_mailbox_ownership.sql");
 });
 
 after(async () => {
@@ -134,6 +137,27 @@ test("migration upgrades existing caches and clears legacy encrypted payloads", 
   for (const row of legacy) assert.deepEqual({ ...row }, { iv: "", ciphertext: "", authentication_tag: "" });
   assert.equal(await store.disconnect(companyId, "00000000-0000-4000-8000-000000000209", "2026-11-19T00:01:00Z"), true);
   assert.equal(await store.readCache(companyId, "00000000-0000-4000-8000-000000000209"), null);
+});
+
+test("removal clears stored authorization and permanently closes the connection ID", async () => {
+  const companyId = "00000000-0000-4000-8000-000000000118";
+  const connectionId = "00000000-0000-4000-8000-000000000218";
+  const tenantId = "00000000-0000-4000-8000-000000000318";
+  const store = new SqlConnectionStore(database());
+  const original = connection(connectionId, companyId, tenantId);
+  await store.create(original);
+  assert.equal(await store.update({ ...original, ownerUserId: "owner" }, 1), true);
+  assert.equal((await store.find(companyId, connectionId))?.ownerUserId, "owner");
+  assert.equal(await store.compareAndSwapCache(companyId, connectionId, 1, 0, envelope), 1);
+  assert.equal(await store.remove(companyId, connectionId, 2), false);
+  assert.equal(await store.remove(tenantId, connectionId, 1), false);
+  assert.equal(await store.remove(companyId, connectionId, 1), true);
+  assert.equal(await store.find(companyId, connectionId), null);
+  assert.equal(await store.readCache(companyId, connectionId), null);
+  assert.equal(await store.update({ ...original, generation: 2 }, 2), false);
+  assert.equal(await store.compareAndSwapCache(companyId, connectionId, 2, 0, envelope), null);
+  assert.equal(await store.remove(companyId, connectionId, 2), false);
+  await assert.rejects(store.create(original));
 });
 
 test("PostgreSQL cache CAS has one winner and rejects stale generations", async () => {

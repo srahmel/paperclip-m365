@@ -54,7 +54,7 @@ export function createM365Plugin(
         try { await telemetry?.observe(companyId, event); }
         catch { ctx.logger.error("telemetry_unavailable"); }
       };
-      const signIn = async (manager: ConnectionManager, ...[connection, onChallenge, signal, finalize]: Required<Parameters<ConnectionManager["signIn"]>>) => {
+      const signIn = async (manager: ConnectionManager, ...[connection, onChallenge, signal, finalize, userId]: Required<Parameters<ConnectionManager["signIn"]>>) => {
         const reportFailure = async (error: unknown) => {
           if (signal.aborted) return;
           const code = error instanceof ConnectionAccessError ? error.code : "provider_unavailable";
@@ -69,7 +69,7 @@ export function createM365Plugin(
               await reportFailure(error);
               throw error;
             }
-          }));
+          }), userId);
         } catch (error) {
           if (!finalizing) await reportFailure(error);
           throw error;
@@ -178,7 +178,7 @@ export function createM365Plugin(
             initiatorUserId: userId,
             connectionId,
             run: async ({ signal, onChallenge, finalize }) => {
-              await signIn(manager, pendingConnection, onChallenge, signal, finalize);
+              await signIn(manager, pendingConnection, onChallenge, signal, finalize, userId);
             },
           });
           return { operationId, connectionId, status: "pending" as const };
@@ -206,19 +206,29 @@ export function createM365Plugin(
         return publicConnection(await manager.getStatus(companyId, connectionId));
       });
 
+      registerAction("connection-remove", async (params, actionContext) => {
+        const { companyId } = await requireConnectionManager(ctx, actionContext);
+        const connectionId = requireUuid(params.connectionId, "connection_id_invalid");
+        if (params.confirm !== true || !Number.isSafeInteger(params.generation)) throw new GovernanceError("input_invalid");
+        const removed = await new SqlConnectionStore(ctx.db).remove(companyId, connectionId, Number(params.generation));
+        if (!removed) throw new ConnectionAccessError("operation_invalidated");
+        await authenticationSessions.cancelConnection(companyId, connectionId);
+        return { connectionId, removed: true };
+      });
+
       registerAction("reactivate", async (params, actionContext) => {
         const { companyId, userId } = await requireConnectionManager(ctx, actionContext);
         const connectionId = requireUuid(params.connectionId, "connection_id_invalid");
         const manager = await resolveSignInManager(ctx, companyId);
         const reservation = authenticationSessions.reserve();
         try {
-          const pendingConnection = await manager.prepareReactivation(companyId, connectionId);
+          const pendingConnection = await manager.prepareReactivation(companyId, connectionId, userId);
           const operationId = reservation.start({
             companyId,
             initiatorUserId: userId,
             connectionId,
             run: async ({ signal, onChallenge, finalize }) => {
-              await signIn(manager, pendingConnection, onChallenge, signal, finalize);
+              await signIn(manager, pendingConnection, onChallenge, signal, finalize, userId);
             },
           });
           return { operationId, connectionId, status: "pending" as const };
@@ -320,7 +330,7 @@ async function readAuthConfig(ctx: PluginContext, companyId: string) {
 async function probeDatabase(ctx: PluginContext) {
   // Identifiers originate from the host, but must still be safely quoted.
   const namespace = `"${ctx.db.namespace.replaceAll('"', '""')}"`;
-  await ctx.db.query(`SELECT company_id, id, status, error_code, generation, policy_revision, policy_bindings, policy_approver_user_ids, cache_version, cache_algorithm, cache_key_version, cache_iv, cache_ciphertext, cache_authentication_tag FROM ${namespace}.connections LIMIT 0`);
+  await ctx.db.query(`SELECT company_id, id, status, error_code, generation, policy_revision, policy_bindings, policy_approver_user_ids, owner_user_id, mail_delegate_user_ids, deleted_at, cache_version, cache_algorithm, cache_key_version, cache_iv, cache_ciphertext, cache_authentication_tag FROM ${namespace}.connections LIMIT 0`);
   await ctx.db.query(`SELECT company_id, id, state, snapshot_hash, executor_nonce, audit, private_result_envelope, metadata_purged_at FROM ${namespace}.operations LIMIT 0`);
   await ctx.db.query(`SELECT company_id, inventory, rule_revision, rule_states, incidents FROM ${namespace}.telemetry_companies LIMIT 0`);
   await ctx.db.query(`SELECT company_id, minute, metric, labels_key FROM ${namespace}.telemetry_buckets LIMIT 0`);
@@ -420,6 +430,7 @@ function publicConnection(connection: Awaited<ReturnType<ConnectionManager["getS
     tenantId: connection.tenantId,
     accountUsername: connection.accountUsername,
     status: connection.status,
+    generation: connection.generation,
     errorCode: connection.errorCode,
     updatedAt: connection.updatedAt,
   };

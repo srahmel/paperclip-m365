@@ -14,6 +14,7 @@ type ConnectionRow = {
   tenant_id: string | null;
   home_account_id: string | null;
   account_username: string | null;
+  owner_user_id?: string | null;
   status: ConnectionRecord["status"];
   error_code: ConnectionRecord["errorCode"];
   generation: number | string;
@@ -54,8 +55,8 @@ export class SqlConnectionStore implements ConnectionStore {
   async find(companyId: string, connectionId: string): Promise<ConnectionRecord | null> {
     const rows = await this.#db.query<ConnectionRow>(
       `SELECT id, company_id, display_name, shareable, expected_tenant_id, tenant_id,
-        home_account_id, account_username, status, error_code, generation, created_at, updated_at
-      FROM ${this.#connections} WHERE company_id = $1 AND id = $2`,
+        home_account_id, account_username, status, error_code, generation, created_at, updated_at, owner_user_id
+      FROM ${this.#connections} WHERE company_id = $1 AND id = $2 AND deleted_at IS NULL`,
       [companyId, connectionId],
     );
     return rows.length === 1 ? materializeConnection(rows[0]!) : null;
@@ -66,9 +67,10 @@ export class SqlConnectionStore implements ConnectionStore {
       `UPDATE ${this.#connections} SET
         display_name = $3, shareable = $4, expected_tenant_id = $5, tenant_id = $6,
         home_account_id = $7, account_username = $8, status = $9, error_code = $10,
-        generation = $11, created_at = $12::timestamptz, updated_at = $13::timestamptz
-      WHERE company_id = $2 AND id = $1 AND generation = $14`,
-      [...connectionParams(connection), expectedGeneration],
+        generation = $11, created_at = $12::timestamptz, updated_at = $13::timestamptz,
+        owner_user_id = COALESCE(owner_user_id, $15::text)
+      WHERE company_id = $2 AND id = $1 AND generation = $14 AND deleted_at IS NULL`,
+      [...connectionParams(connection), expectedGeneration, connection.ownerUserId ?? null],
     );
     return result.rowCount === 1;
   }
@@ -130,9 +132,24 @@ export class SqlConnectionStore implements ConnectionStore {
         generation = generation + 1, updated_at = $3::timestamptz,
         cache_version = 0, cache_algorithm = NULL, cache_key_version = NULL,
         cache_iv = NULL, cache_ciphertext = NULL, cache_authentication_tag = NULL
-      WHERE company_id = $1 AND id = $2`,
+      WHERE company_id = $1 AND id = $2 AND deleted_at IS NULL`,
       [companyId, connectionId, updatedAt],
     );
+    return result.rowCount === 1;
+  }
+
+  async remove(companyId: string, connectionId: string, expectedGeneration: number): Promise<boolean> {
+    // Keep only a disconnected FK target for retained operation history. The ID cannot be reused.
+    const result = await this.#db.execute(`UPDATE ${this.#connections} SET
+      deleted_at=now(), updated_at=now(), status='disconnected', error_code=NULL,
+      generation=generation+1, policy_revision=policy_revision+1, shareable=false,
+      display_name='Removed account', expected_tenant_id='00000000-0000-0000-0000-000000000000',
+      tenant_id=NULL, home_account_id=NULL, account_username=NULL, owner_user_id=NULL,
+      policy_approver_user_ids='[]', policy_bindings='[]', account_access_rules='[]',
+      mail_delegate_user_ids='[]', policy_changed_by=NULL, policy_changed_at=NULL,
+      cache_version=0, cache_algorithm=NULL, cache_key_version=NULL, cache_iv=NULL,
+      cache_ciphertext=NULL, cache_authentication_tag=NULL
+      WHERE company_id=$1 AND id=$2 AND generation=$3 AND deleted_at IS NULL`, [companyId, connectionId, expectedGeneration]);
     return result.rowCount === 1;
   }
 }
@@ -170,6 +187,7 @@ function materializeConnection(row: ConnectionRow): ConnectionRecord {
     tenantId: row.tenant_id,
     homeAccountId: row.home_account_id,
     accountUsername: row.account_username,
+    ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
     status: row.status,
     errorCode: row.error_code,
     generation: Number(row.generation),

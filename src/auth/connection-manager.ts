@@ -35,6 +35,7 @@ export interface ConnectionRecord {
   tenantId: string | null;
   homeAccountId: string | null;
   accountUsername: string | null;
+  ownerUserId?: string | null;
   status: ConnectionStatus;
   errorCode: ConnectionErrorCode | null;
   generation: number;
@@ -190,9 +191,10 @@ export class ConnectionManager {
     return this.signIn(connection, onChallenge, signal);
   }
 
-  async prepareReactivation(companyId: string, connectionId: string): Promise<ConnectionRecord> {
+  async prepareReactivation(companyId: string, connectionId: string, userId?: string): Promise<ConnectionRecord> {
     const connection = await this.#store.find(companyId, connectionId);
     if (!connection) throw new ConnectionAccessError("connection_not_found");
+    if (userId && connection.ownerUserId && connection.ownerUserId !== userId) throw new ConnectionAccessError("approval_forbidden");
     await this.#store.disconnect(companyId, connectionId, this.#now().toISOString());
     connection.generation += 1;
     // Retain the account binding across reauthentication: existing agent grants
@@ -211,6 +213,7 @@ export class ConnectionManager {
     onChallenge?: (challenge: { userCode: string; verificationUri: string; expiresAt: string }) => void,
     signal?: AbortSignal,
     finalize: PersistSignIn = (save) => save(),
+    signingUserId?: string,
   ): Promise<ConnectionRecord> {
     return this.#signIn(connection, onChallenge, signal, (save) => finalize(async () => {
       if (signal?.aborted) throw new ConnectionAccessError("operation_invalidated");
@@ -223,7 +226,7 @@ export class ConnectionManager {
         }
         throw error;
       }
-    }));
+    }), signingUserId);
   }
 
   async #signIn(
@@ -231,6 +234,7 @@ export class ConnectionManager {
     onChallenge: ((challenge: { userCode: string; verificationUri: string; expiresAt: string }) => void) | undefined,
     signal: AbortSignal | undefined,
     persist: PersistSignIn,
+    signingUserId?: string,
   ): Promise<ConnectionRecord> {
     let key: CacheKey;
     try {
@@ -297,6 +301,7 @@ export class ConnectionManager {
       connection.tenantId = account.tenantId;
       connection.homeAccountId = account.homeAccountId;
       connection.accountUsername = account.username;
+      connection.ownerUserId ??= signingUserId;
       connection.status = "connected";
       connection.updatedAt = this.#now().toISOString();
       if (!await this.#store.update(connection, connection.generation)) {

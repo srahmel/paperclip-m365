@@ -4,6 +4,7 @@ import type { GovernanceExecutor } from "../governance/governance-service.js";
 
 /** Internal adapter only: callers cannot supply identity, bearer, URL or headers. */
 export interface DomainContext {
+  accountUsername?: string | null;
   request<T = Json>(resource: string, request: Omit<GraphRequest, "binding">): Promise<GraphResult<T>>;
   download(resource: string, request: Omit<GraphRequest, "binding">): Promise<Uint8Array>;
   assertCurrent(): Promise<void>;

@@ -34,15 +34,16 @@ const copy = {
   },
 };
 
-export function GovernancePanel(props: { companyId: string; connectionId: string; locale: string }) {
+export function GovernancePanel(props: { companyId: string; connectionId: string; locale: string; userId?: string | null }) {
   return <ScopedGovernancePanel key={`${props.companyId}:${props.connectionId}`} {...props} />;
 }
-function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId: string; connectionId: string; locale: string }) {
+function ScopedGovernancePanel({ companyId, connectionId, locale, userId }: { companyId: string; connectionId: string; locale: string; userId?: string | null }) {
   const t = copy[locale.toLowerCase().startsWith("de") ? "de" : "en"];
   const loadDirectory = usePluginAction("access-matrix");
   const [agents, setAgents] = useState<AccessMatrix["agents"]>([]);
   const getPolicy = usePluginAction("policy-get");
   const setPolicy = usePluginAction("policy-set");
+  const setMailDelegates = usePluginAction("mail-delegates-set");
   const listOperations = usePluginAction("operation-list");
   const getPreview = usePluginAction("operation-preview");
   const decide = usePluginAction("operation-decide");
@@ -56,6 +57,7 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
   const [rows, setRows] = useState<PolicyRow[]>([]);
   const [companyMailRead, setCompanyMailRead] = useState(false);
   const [approvers, setApprovers] = useState("");
+  const [delegates, setDelegates] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [operations, setOperations] = useState<PublicOperation[] | null>(null);
   const [preview, setPreview] = useState<OperationPreview | null>(null);
@@ -77,6 +79,7 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
     setRows(policyRows(next).filter(row => row.agentId !== COMPANY_MAIL_READ));
     setCompanyMailRead(next.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ));
     setApprovers(next.approverUserIds.join("\n")); setAcknowledged(false);
+    setDelegates((next.mailDelegateUserIds ?? []).join("\n"));
   }
 
   function run<T>(action: () => Promise<T>, accept: (value: T) => void) {
@@ -96,6 +99,7 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
   const changedCompanyMailRead = companyMailRead !== policy?.bindings.some(binding => binding.agentId === COMPANY_MAIL_READ);
   const wholeAccount = (companyMailRead && changedCompanyMailRead) || rows.some((row) => lines(row.resources).includes("*"));
   const incomplete = rows.some((row) => !row.agentId.trim() || lines(row.resources).length === 0);
+  const de = locale.startsWith("de");
 
   return <section aria-label={t.title} style={{ display: "grid", gap: "0.75rem", borderTop: "1px solid currentColor", paddingTop: "1rem" }}>
     <h3>{t.title}</h3>
@@ -139,6 +143,18 @@ function ScopedGovernancePanel({ companyId, connectionId, locale }: { companyId:
         }, (next) => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{t.save}</Button>
       </>}
     </fieldset>
+    </details>
+    <details><summary>{de ? "Versandvertretung für dieses Konto" : "Send delegates for this account"}</summary>
+      <p>{de ? "Standardmäßig darf nur der Nutzer senden, der dieses Konto in Paperclip mit Microsoft verbunden hat. Versandvertretungen benötigen weiterhin eine Freigabe für jede Nachricht." : "By default, only the Paperclip user who signed in to Microsoft for this account can send. Delegates still need approval for each message."}</p>
+      <Button disabled={busy} onClick={() => run(async () => await getPolicy({ connectionId }) as ConnectionPolicy, acceptPolicy)}>{t.load}</Button>
+      {policy && !policy.ownerUserId ? <p>{de ? "Für den Versand muss sich der Kontoinhaber erneut bei Microsoft anmelden." : "The account owner must sign in to Microsoft again before sending."}</p> : null}
+      {policy?.ownerUserId && policy.ownerUserId === userId ? <fieldset disabled={busy}>
+        <label>{de ? "Paperclip-Benutzer-IDs der Versandvertretungen (eine pro Zeile)" : "Paperclip user IDs of send delegates (one per line)"}
+          <textarea rows={3} value={delegates} onChange={event => setDelegates(event.target.value)} />
+        </label>
+        <Button variant="primary" onClick={() => run(async () => await setMailDelegates({ connectionId, expectedRevision: policy.revision, userIds: lines(delegates) }) as ConnectionPolicy,
+          next => { acceptPolicy(next); setOperations(null); setNotice(t.saved); })}>{de ? "Versandvertretung speichern" : "Save send delegates"}</Button>
+      </fieldset> : null}
     </details>
     <h4>{t.requests}</h4>
     <p>{t.bounded}</p>

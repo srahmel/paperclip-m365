@@ -19,6 +19,7 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
     status: "connected", shareable: false, tenantId: "tenant-a", homeAccountId: "account-a.tenant-a",
     bindings: [{ agentId: identity.agentId, rules: [{ operationType: "mail-send", resources: ["mailbox-a"] }, { operationType: "mail-get-message", resources: ["mailbox-a"] }] }],
     approverUserIds: ["user-a"],
+    ownerUserId: "user-a", mailDelegateUserIds: [],
   };
   const operations = new Map<string, OperationRecord>();
   const live = (record: OperationRecord | undefined) => !!record && record.companyId === policy.companyId && record.connectionId === policy.connectionId &&
@@ -26,6 +27,9 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
     record.tenantId === policy.tenantId && record.homeAccountId === policy.homeAccountId &&
     Date.parse(record.expiresAt) > now.getTime() && policy.bindings.some((binding) => binding.agentId === record.agentId && binding.rules.some((rule) => rule.operationType === record.operationType && (rule.resources.includes(record.resource!) || rule.resources.includes("*"))));
   const audit = () => { if (auditFails) throw new Error("private database audit failure"); };
+  const canApprove = (record: OperationRecord, userId: string) => record.operationType === "mail-send"
+    ? !!policy.ownerUserId && (policy.ownerUserId === userId || policy.mailDelegateUserIds?.includes(userId))
+    : policy.approverUserIds.includes(userId);
   const store: GovernanceStore = {
     async getPolicy(company, connection) { return company === policy.companyId && connection === policy.connectionId ? structuredClone(policy) : null; },
     async setPolicy(input) {
@@ -41,7 +45,7 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
     async listOperations(company, limit) { return [...operations.values()].filter((record) => record.companyId === company).slice(0, limit).map((record) => structuredClone(record)); },
     async decide(input) {
       const record = operations.get(input.operationId);
-      if (!live(record) || record!.companyId !== input.companyId || record!.state !== "pending" || record!.snapshotHash !== input.snapshotHash || !policy.approverUserIds.includes(input.userId)) return false;
+      if (!live(record) || record!.companyId !== input.companyId || record!.state !== "pending" || record!.snapshotHash !== input.snapshotHash || !canApprove(record!, input.userId)) return false;
       audit(); record!.state = input.approve ? "approved" : "rejected"; record!.decisionUserId = input.userId; record!.decidedAt = now.toISOString();
       record!.audit.push({ state: record!.state, actorId: input.userId, at: now.toISOString(), correlationId: input.correlationId }); return true;
     },
@@ -49,13 +53,13 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
       const record = operations.get(input.operationId);
       if (input.taskApproval) {
         if (!live(record) || record!.companyId !== input.companyId || record!.state !== "pending" || record!.snapshotHash !== input.snapshotHash ||
-            record!.issueId !== input.taskApproval.issueId || record!.operationType !== "mail-send" || !policy.approverUserIds.includes(input.taskApproval.userId)) return false;
+            record!.issueId !== input.taskApproval.issueId || record!.operationType !== "mail-send" || !canApprove(record!, input.taskApproval.userId)) return false;
         audit(); record!.state = "executing"; record!.decisionUserId = input.taskApproval.userId; record!.decidedAt = now.toISOString();
         record!.executorNonce = input.executorNonce; record!.reservedAt = now.toISOString();
         record!.audit.push({ state: "approved", actorId: input.taskApproval.userId, at: now.toISOString(), correlationId: input.correlationId },
           { state: "executing", actorId: "executor", at: now.toISOString(), correlationId: input.correlationId }); return true;
       }
-      if (!live(record) || record!.companyId !== input.companyId || record!.state !== "approved" || record!.snapshotHash !== input.snapshotHash || !policy.approverUserIds.includes(record!.decisionUserId!)) return false;
+      if (!live(record) || record!.companyId !== input.companyId || record!.state !== "approved" || record!.snapshotHash !== input.snapshotHash || !canApprove(record!, record!.decisionUserId!)) return false;
       audit(); record!.state = "executing"; record!.executorNonce = input.executorNonce; record!.reservedAt = now.toISOString();
       record!.audit.push({ state: "executing", actorId: "executor", at: now.toISOString(), correlationId: input.correlationId }); return true;
     },
@@ -92,8 +96,43 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
   const authorizeApprover = vi.fn(async (_company: string, _user: string) => true);
   const service = new GovernanceService({ store, resolveKey, executor, authorizeAgent, authorizeApprover, observe, now: () => now, newId: () => `id-${++nextId}`, ...retention });
   const approve = async (id: string, snapshotHash: string) => service.decide({ companyId: identity.companyId, operationId: id, userId: "user-a", snapshotHash, approve: true });
+  const execute = service.execute.bind(service);
+  service.execute = input => execute({ userId: "user-a", ...input });
   return { service, store, operations, policy, resolveKey, authorizeAgent, authorizeApprover, approve, setNow: (value: string) => { now = new Date(value); }, failAudit: () => { auditFails = true; } };
 }
+
+it("does not treat a general approver as a sender for someone else's mailbox", async () => {
+  const executor = vi.fn<GovernanceExecutor>();
+  const f = fixture(executor);
+  Object.assign(f.policy, { ownerUserId: "user-b", mailDelegateUserIds: [] });
+  const operation = await f.service.prepare(request);
+  await expect(f.approve(operation.id, operation.snapshotHash)).rejects.toMatchObject({ code: "approval_forbidden" });
+  expect(executor).not.toHaveBeenCalled();
+});
+
+it("allows an explicit delegate but rejects execution by a different user", async () => {
+  const executor = vi.fn<GovernanceExecutor>().mockResolvedValue({ state: "succeeded", result: null });
+  const f = fixture(executor);
+  Object.assign(f.policy, { ownerUserId: "user-b", mailDelegateUserIds: ["user-a"] });
+  const operation = await f.service.prepare(request);
+  await f.approve(operation.id, operation.snapshotHash);
+  await expect(f.service.execute({ companyId: identity.companyId, operationId: operation.id, userId: "user-b" })).rejects.toMatchObject({ code: "approval_forbidden" });
+  await expect(f.service.execute({ companyId: identity.companyId, operationId: operation.id, userId: "user-a" })).resolves.toMatchObject({ state: "succeeded" });
+  expect(executor).toHaveBeenCalledOnce();
+});
+
+it("blocks a legacy mailbox without an owner and a revoked delegate on an approved send", async () => {
+  const executor = vi.fn<GovernanceExecutor>();
+  const f = fixture(executor);
+  Object.assign(f.policy, { ownerUserId: null, mailDelegateUserIds: ["user-a"] });
+  const operation = await f.service.prepare(request);
+  await expect(f.approve(operation.id, operation.snapshotHash)).rejects.toMatchObject({ code: "approval_forbidden" });
+  f.policy.ownerUserId = "user-b";
+  await f.approve(operation.id, operation.snapshotHash);
+  f.policy.mailDelegateUserIds = [];
+  await expect(f.service.execute({ companyId: identity.companyId, operationId: operation.id })).rejects.toMatchObject({ code: "approval_forbidden" });
+  expect(executor).not.toHaveBeenCalled();
+});
 
 it("keeps throttled preparation distinct from key loss and creates no partial approval", async () => {
   const f = fixture();
@@ -140,7 +179,7 @@ describe("GovernanceService", () => {
       if (change === "nonce") record.executorNonce = "other-nonce";
       if (change === "state") record.state = "unknown";
       if (change === "policy") f.policy.revision++;
-      if (change === "approver") f.policy.approverUserIds = [];
+      if (change === "approver") f.policy.ownerUserId = null;
       if (change === "expiry") f.setNow("2026-11-19T13:00:00Z");
       try { await assertCurrent(); } catch { blocked = true; }
       return { state: "failed", result: null };
@@ -382,7 +421,7 @@ describe("GovernanceService", () => {
 
   it("rejects self-approval and execution even if a colliding agent ID is listed as a live human approver", async () => {
     const executor = vi.fn(async () => ({ state: "succeeded" as const, result: null }));
-    const f = fixture(executor); f.policy.approverUserIds = [identity.agentId];
+    const f = fixture(executor); f.policy.ownerUserId = identity.agentId;
     const op = await f.service.prepare(request);
     await expect(f.service.preview({ companyId: identity.companyId, operationId: op.id, userId: identity.agentId })).rejects.toThrow("approval_forbidden");
     await expect(f.service.decide({ companyId: identity.companyId, operationId: op.id, userId: identity.agentId, snapshotHash: op.snapshotHash, approve: true })).rejects.toThrow("approval_forbidden");
@@ -478,9 +517,9 @@ describe("GovernanceService", () => {
     const executor = vi.fn(async () => ({ state: "succeeded" as const, result: null }));
     const f = fixture(executor); const op = await f.service.prepare({ ...request, ttlMs: 1_000 });
     await f.approve(op.id, op.snapshotHash);
-    f.policy.approverUserIds = ["user-b"];
+    f.policy.ownerUserId = "user-b";
     await expect(f.service.execute({ companyId: identity.companyId, operationId: op.id })).rejects.toThrow("approval_forbidden");
-    f.policy.approverUserIds = ["user-a"];
+    f.policy.ownerUserId = "user-a";
     f.setNow("2026-11-19T12:00:01Z");
     await expect(f.service.execute({ companyId: identity.companyId, operationId: op.id })).rejects.toThrow("operation_expired");
     expect(executor).not.toHaveBeenCalled();
