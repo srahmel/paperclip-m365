@@ -30,7 +30,8 @@ see a waiting notice for each otherwise eligible pending request. This affects
 accounts connected before version 0.2.18. The notice contains no recipient,
 subject or snapshot hash and grants neither review nor sending. The intended
 owner must sign in to the account again. That renews the connection and
-invalidates the open requests, so the agent must prepare them again.
+invalidates the open requests, so the agent must prepare them again. Preparing
+the same message replaces its invalidated request.
 
 The list refreshes every 30 seconds while visible and on returning to the
 page. Expiry also removes entries locally. Labels are reused in memory only

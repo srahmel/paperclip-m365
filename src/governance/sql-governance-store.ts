@@ -126,6 +126,14 @@ export class SqlGovernanceStore implements GovernanceStore {
         metadata_purge_after=expires_at+(metadata_purge_after-created_at),
         audit=audit || jsonb_build_array(jsonb_build_object('state','expired','actorId','retention','at',now(),'correlationId',id::text))
         WHERE ${scope} AND state='pending' AND expires_at<=now()`, args);
+      // A renewed connection or changed policy makes the old request permanently unsendable.
+      // Release its unique key so the same message can be prepared for a new review.
+      await this.#execute(`UPDATE ${this.#operations} AS operation SET state='invalidated',snapshot_envelope=NULL,completed_at=now(),
+        metadata_purge_after=now()+(metadata_purge_after-created_at),
+        audit=audit || jsonb_build_array(jsonb_build_object('state','invalidated','reason','superseded','actorId','retention','at',now(),'correlationId',id::text))
+        WHERE ${scope} AND state='pending' AND EXISTS (SELECT 1 FROM ${this.#connections} AS current
+          WHERE current.company_id=operation.company_id AND current.id=operation.connection_id
+          AND (current.generation<>operation.connection_generation OR current.policy_revision<>operation.policy_revision))`, args);
     }
     const rows = await this.#query(`SELECT id FROM ${this.#operations} WHERE ${scope}
       AND ((state='pending' AND expires_at>now()) OR state IN ('approved','executing','succeeded','unknown')) LIMIT 2`, args);

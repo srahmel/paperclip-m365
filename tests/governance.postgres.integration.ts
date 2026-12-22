@@ -217,6 +217,23 @@ test("host SQL projects current task authority, expires duplicates and reconcile
   assert.equal(wakes, 0);
 });
 
+test("preparing the same task mail again replaces a request from before a new sign-in", async () => {
+  const legacy = await fixture();
+  const row = { ...legacy, id: randomUUID(), issueId: randomUUID(), mailIntentHash: "9".repeat(64) };
+  const matches = (retire: boolean) => store.taskMailMatches(companyId, row.issueId, [row.mailIntentHash], retire);
+  assert.equal(await store.insertOperation(row), true);
+  assert.deepEqual(await matches(true), [row.id]);
+  await sql.unsafe(`UPDATE "${namespace}".connections SET generation=2 WHERE id=$1`, [row.connectionId]);
+  assert.deepEqual(await matches(false), [row.id]);
+  assert.deepEqual(await matches(true), []);
+  const retired = await store.findOperation(companyId, row.id);
+  assert.equal(retired?.state, "invalidated");
+  assert.equal(retired?.audit.length, 2);
+  const replacement = { ...row, id: randomUUID(), connectionGeneration: 2 };
+  assert.equal(await store.insertOperation(replacement), true);
+  assert.deepEqual(await matches(true), [replacement.id]);
+});
+
 test("account profile migration preserves grants and exclusions, including after all agents are revoked", async () => {
   const [before] = await sql.unsafe(`SELECT policy_bindings,account_access_rules FROM "${namespace}".connections WHERE company_id=$1 AND id=$2`, [companyId,agentId]);
   assert.deepEqual(before.account_access_rules, [{operationType:"mail-get-message",resources:["work-only"]}]);
