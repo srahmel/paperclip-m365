@@ -13,7 +13,7 @@ const issueId = "44444444-4444-4444-8444-444444444444";
 function App() {
   const checkedReceipt = useRef(false);
   const [companyId, setCompany] = useState(companyA), [denied, setDenied] = useState(false), [state, setState] = useState("pending"), [executions, setExecutions] = useState(0);
-  const [agentError, setAgentError] = useState(false);
+  const [agentError, setAgentError] = useState(false), [ownerMissing, setOwnerMissing] = useState(false);
   const [revision, setRevision] = useState(1), [saved, setSaved] = useState(null);
   const [taskState, setTaskState] = useState("pending"), [receipt, setReceipt] = useState(null);
   const [taskAttachments, setTaskAttachments] = useState(null);
@@ -45,9 +45,11 @@ function App() {
       if (companyId !== companyA || taskState !== "pending") return [];
       const entry = { companyId, issueId, identifier: "TST-21", id: operation.id, snapshotHash: "a".repeat(64), expiresAt,
         subject: "Synthetische Freigabe", recipient: "test@example.test" };
+      if (ownerMissing) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForOwner: true }];
       if (agentError) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForAgent: true }];
       return [entry, { ...entry, id: "88888888-8888-4888-8888-888888888888", subject: "Zweite Mail", recipient: "two@example.test" }];
     }
+    if (name === "task-mail-list" && ownerMissing) return [{ id: operation.id, companyId, issueId, state: "waiting_for_owner", reason: null, actionable: false, expiresAt, receiptStatus: null, sentAt: null }];
     if (name === "task-mail-list") return companyId === companyA ? [
       taskOperation,
       { ...taskOperation, id: "receipt", state: "succeeded", receiptStatus: checkedReceipt.current ? "confirmed" : "unconfirmed" },
@@ -100,6 +102,7 @@ function App() {
     <nav aria-label="Testszenario"><button onClick={() => setCompany(companyId === companyA ? companyB : companyA)}>Unternehmen wechseln</button><button onClick={() => setDenied(!denied)}>Zugriff {denied ? "erlauben" : "verweigern"}</button><button onClick={() => setState("unknown")}>Unbekannten Ausgang simulieren</button></nav>
     <p role="status">Unternehmen {companyId === companyA ? "A" : "B"}; simulierte Ausführungen: {executions}; Zugriff: {denied ? "verweigert" : "erlaubt"}</p>
     <button onClick={() => setAgentError(!agentError)}>Agentenstatus wechseln</button>
+    <button onClick={() => setOwnerMissing(!ownerMissing)}>Kontoinhaber wechseln</button>
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
     <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
     <SettingsPage key={companyId} context={{ companyId, companyPrefix: "TST", userId: "synthetic-human" }} /></Fixture.Provider>;

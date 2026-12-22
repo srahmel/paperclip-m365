@@ -138,13 +138,14 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
       await f.service.prepare({ identity, connectionId, ...prepared, issueId });
     }
     let reason: string | null = null;
+    let ownerMissing = false;
     vi.spyOn(ctx.db, "query").mockImplementation(async (sql, args) => {
       expect(args?.[0]).toBe(companyId);
       expect(args?.at(-1)).toBe("approver");
       expect(sql).toContain("mail_delegate_user_ids ?");
       if (sql.includes("SELECT DISTINCT")) return [{ issueId }];
       return [...f.records.values()].map(({ id, state, expiresAt, snapshotHash }) => ({
-        companyId, id, issueId, expiresAt, state, snapshotHash, reason, sentAt: null,
+        companyId, id, issueId, expiresAt, state, snapshotHash, reason, sentAt: null, ownerMissing,
       }));
     });
     const write = vi.spyOn(ctx.db, "execute");
@@ -172,6 +173,17 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const taskRows = await f.harness.performAction<Array<{ state: string; actionable: boolean }>>("task-mail-list", { issueId }, human);
     expect(taskRows).toHaveLength(2);
     expect(taskRows.every(row => row.state === "waiting_for_agent" && !row.actionable)).toBe(true);
+    ownerMissing = true;
+    const ownerless = await read(cache);
+    expect(ownerless).toHaveLength(2);
+    for (const row of ownerless) {
+      expect(row).toMatchObject({ waitingForOwner: true, identifier: "TST-21" });
+      expect(Object.keys(row).sort()).toEqual(["companyId", "expiresAt", "id", "identifier", "issueId", "waitingForOwner"]);
+    }
+    const ownerlessRows = await f.harness.performAction<Array<{ state: string; actionable: boolean; snapshotHash?: string }>>("task-mail-list", { issueId }, human);
+    expect(ownerlessRows).toHaveLength(2);
+    expect(ownerlessRows.every(row => row.state === "waiting_for_owner" && !row.actionable && !("snapshotHash" in row))).toBe(true);
+    ownerMissing = false;
     for (const status of ["paused", "terminated", "pending_approval"]) {
       vi.mocked(ctx.agents.get).mockResolvedValueOnce({ ...agentError, status } as Agent);
       expect(await read(cache)).toEqual([]);

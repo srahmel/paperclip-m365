@@ -171,6 +171,23 @@ test("host SQL projects current task authority, expires duplicates and reconcile
   assert.equal((await list()).reason, "closed");
   issueStatus = "in_review";
   assert.equal((await list()).actionable, true);
+  const setOwner = (owner: string | null, approvers: string[]) => sql.unsafe(`UPDATE "${namespace}".connections
+    SET owner_user_id=$2,policy_approver_user_ids=$3::text::jsonb WHERE id=$1`, [row.connectionId, owner, JSON.stringify(approvers)]);
+  const inbox = async () => (await actions.get("task-mail-inbox")!({}) as { id: string; waitingForOwner?: boolean }[]).filter(entry => entry.id === row.id);
+  await setOwner(null, [userId]);
+  assert.deepEqual(Object.keys(await list()).sort(), ["actionable", "companyId", "expiresAt", "id", "issueId", "reason", "receiptStatus", "sentAt", "state"]);
+  assert.equal((await list()).state, "waiting_for_owner");
+  assert.equal((await list()).actionable, false);
+  assert.equal((await inbox())[0]?.waitingForOwner, true);
+  assert.equal(await store.reserve({ ...reservation(row), taskApproval: { issueId, userId } }), false);
+  await setOwner(null, []);
+  assert.equal(await list(), undefined);
+  assert.deepEqual(await inbox(), []);
+  await setOwner("someone-else", [userId]);
+  assert.equal(await list(), undefined);
+  assert.deepEqual(await inbox(), []);
+  await setOwner(userId, [userId]);
+  assert.equal((await list()).actionable, true);
   await sql.unsafe(`UPDATE "${namespace}".operations SET connection_generation=2 WHERE id=$1`, [row.id]);
   assert.equal((await list()).reason, "generation_changed");
   assert.equal((await list()).actionable, false);

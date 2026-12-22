@@ -3,6 +3,12 @@ import { GovernanceError, type ConnectionPolicy, type GovernanceStore, type Oper
 
 type Row = Record<string, unknown>;
 
+/** Existing approvers may see that an ownerless account blocks sending. This never grants review or sending. */
+export function mailOwnerNoticeSql(operation: string, connection: string, user: string) {
+  return `(${connection}.owner_user_id IS NULL AND ${connection}.deleted_at IS NULL AND ${connection}.policy_approver_user_ids ? ${user}
+    AND ${operation}.state='pending' AND ${operation}.expires_at>now())`;
+}
+
 export function mailSenderSql(connection: string, user: string) {
   return `(${connection}.owner_user_id IS NOT NULL AND (${connection}.owner_user_id=${user} OR ${connection}.mail_delegate_user_ids ? ${user}))`;
 }

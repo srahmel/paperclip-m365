@@ -7,7 +7,7 @@ import { editTaskMailAttachments } from "../domains/mail/index.js";
 import { listTaskAttachments, readTaskAttachments } from "../domains/mail/task-attachments.js";
 import { MAX_MAIL_ATTACHMENTS } from "../domains/mail/attachment-limits.js";
 import { DEFAULT_TASK_MAIL_APPROVAL_MINUTES, isTaskMailApprovalMinutes, taskMailApprovalKey } from "./task-mail-settings.js";
-import { mailSenderSql } from "./sql-governance-store.js";
+import { mailOwnerNoticeSql, mailSenderSql } from "./sql-governance-store.js";
 
 const finishedStates = "('succeeded', 'unknown', 'failed', 'rejected', 'expired')";
 const receiptWindowMs = 60 * 60_000;
@@ -71,7 +71,7 @@ export function registerTaskMail(input: {
   });
   async function taskRows(issue: Awaited<ReturnType<typeof getIssue>>, userId: string, pendingOnly = false) {
     const { companyId, id: issueId } = issue;
-    const rows = await ctx.db.query<{ id: string; snapshotHash: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null }>(`SELECT
+    const rows = await ctx.db.query<{ id: string; snapshotHash: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null; ownerMissing: boolean }>(`SELECT
       o.id, o.company_id AS "companyId", o.issue_id AS "issueId", o.state, o.snapshot_hash AS "snapshotHash",
       CASE WHEN o.state='invalidated' AND o.audit -> -1 ->> 'reason'='withdrawn' THEN 'withdrawn'
         WHEN o.state <> 'pending' THEN NULL
@@ -84,10 +84,11 @@ export function registerTaskMail(input: {
         WHEN o.agent_id IS DISTINCT FROM $4::uuid OR o.project_id IS DISTINCT FROM $5::uuid THEN 'assignment'
         WHEN c.status<>'connected' THEN 'unavailable'
         ELSE NULL END AS reason,
-      o.expires_at AS "expiresAt", o.mail_receipt_status AS "receiptStatus", o.mail_sent_at AS "sentAt"
+      o.expires_at AS "expiresAt", o.mail_receipt_status AS "receiptStatus", o.mail_sent_at AS "sentAt",
+      c.owner_user_id IS NULL AS "ownerMissing"
       FROM ${operations} AS o LEFT JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
       WHERE o.company_id=$1 AND o.issue_id=$2 AND o.operation_type='mail-send'
-        AND ${mailSenderSql("c", "$6::text")}
+        AND (${mailSenderSql("c", "$6::text")} OR ${mailOwnerNoticeSql("o", "c", "$6::text")})
         AND (o.state='pending' OR o.id IN (SELECT id FROM ${operations}
           WHERE company_id=$1 AND issue_id=$2 AND state<>'pending' ORDER BY created_at DESC,id LIMIT 100))
         ${pendingOnly ? "AND o.state='pending' AND o.expires_at>now()" : ""}
@@ -97,7 +98,12 @@ export function registerTaskMail(input: {
       ? await ctx.agents.get(issue.assigneeAgentId, companyId) : null;
     const assigned = agent && agent.id === issue.assigneeAgentId && agent.companyId === companyId;
     const available = assigned && ["idle", "running"].includes(agent.status);
-    return rows.map(row => {
+    return rows.map(({ ownerMissing, ...row }) => {
+      // Explain the missing owner instead of hiding the request. Expose no preview handle or message data.
+      if (ownerMissing && row.state === "pending" && !row.reason) {
+        return { id: row.id, companyId, issueId, state: "waiting_for_owner", reason: null, actionable: false,
+          expiresAt: new Date(row.expiresAt).toISOString(), receiptStatus: null, sentAt: null };
+      }
       // A runner failure is temporary. Keep the card visible without granting preview or execution.
       if (row.state === "pending" && !row.reason && assigned && agent.status === "error") {
         return { ...row, state: "waiting_for_agent", actionable: false,
@@ -121,19 +127,24 @@ export function registerTaskMail(input: {
       FROM ${operations} AS o JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
       WHERE o.company_id=$1 AND o.operation_type='mail-send' AND o.issue_id IS NOT NULL
         AND o.state='pending' AND o.expires_at>now() AND c.status='connected'
-        AND ${mailSenderSql("c", "$2::text")}`, [companyId, userId]);
+        AND (${mailSenderSql("c", "$2::text")} OR ${mailOwnerNoticeSql("o", "c", "$2::text")})`, [companyId, userId]);
     const entries = [];
     for (const { issueId } of tasks) {
       const issue = await ctx.issues.get(issueId, companyId);
       if (!issue || issue.id !== issueId || issue.companyId !== companyId ||
           issue.visibility === "private" || issue.privacyRootIssueId || issue.hiddenAt) continue;
       for (const row of await taskRows(issue, userId, true)) {
+        if (row.state === "waiting_for_owner") {
+          entries.push({ companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
+            expiresAt: row.expiresAt, waitingForOwner: true });
+          continue;
+        }
         if (row.state === "waiting_for_agent") {
           entries.push({ companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
             expiresAt: row.expiresAt, waitingForAgent: true });
           continue;
         }
-        if (!row.actionable) continue;
+        if (!row.actionable || !("snapshotHash" in row)) continue;
         const entry = { companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
           expiresAt: row.expiresAt, snapshotHash: row.snapshotHash };
         // A cache hint can only omit a label. It never grants access or authorizes a decision.

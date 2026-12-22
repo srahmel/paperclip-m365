@@ -7,7 +7,7 @@ import { OperationPreviewContent } from "./operation-preview.js";
 import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./task-mail-attachments.js";
 import { actionStyles, Button } from "./action-controls.js";
 
-type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState | "waiting_for_agent"; snapshotHash?: string;
+type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState | "waiting_for_agent" | "waiting_for_owner"; snapshotHash?: string;
   reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
@@ -29,6 +29,8 @@ const copy = {
     title: "Microsoft 365 · E-Mail-Versand", review: "E-Mail prüfen", send: "Geprüfte Mail jetzt senden", reject: "Ablehnen", close: "Schließen",
     error: "Der aktuelle Versandstatus konnte nicht sicher gelesen oder geändert werden. Aktualisiere die Ansicht.", expires: "Freigabe möglich bis",
     unavailable: "Die verlinkte Versandfreigabe ist abgelaufen oder nicht verfügbar.",
+    waiting_for_owner: "Eine E-Mail wartet auf deine Freigabe, kann aber noch nicht geöffnet werden: Für das Microsoft-Konto ist kein Kontoinhaber hinterlegt. Melde dich in den Microsoft-365-Einstellungen für dieses Konto erneut an. Der Agent muss die E-Mail danach neu vorbereiten.",
+    ownerLink: "Microsoft-365-Einstellungen öffnen",
     waiting_for_agent: "Der zuständige Agent hat einen Fehler gemeldet. Die Anfrage bleibt offen. Sobald der Agent wieder verfügbar ist, kannst du die E-Mail prüfen.",
     closed: "Aufgabe abgeschlossen oder abgebrochen. Kein Versand möglich.",
     assignment: "Die Zuweisung hat sich geändert. Kein Versand möglich.",
@@ -45,6 +47,8 @@ const copy = {
     title: "Microsoft 365 · Email sending", review: "Review email", send: "Send reviewed email now", reject: "Reject", close: "Close",
     error: "The current send status could not be read or changed safely. Refresh this view.", expires: "Review before",
     unavailable: "The linked approval has expired or is unavailable.",
+    waiting_for_owner: "An email is awaiting your approval but cannot be opened yet: this Microsoft account has no owner on record. Sign in to this account again in the Microsoft 365 settings. The agent must then prepare the email again.",
+    ownerLink: "Open Microsoft 365 settings",
     waiting_for_agent: "The assigned agent encountered an error. This request is still pending. You can review it once the agent is available again.",
     closed: "Task closed or cancelled. Sending is disabled.",
     assignment: "Assignment changed. Sending is disabled.",
@@ -193,7 +197,8 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
     {error && !showDialog && <p role="alert">{t.error}</p>}
     {rows?.filter(item => !previous(item)).map(item => <article key={item.id}>
       <p>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
-      {item.state === "waiting_for_agent" && <p><time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time> · {item.id.slice(0, 8)}</p>}
+      {item.state === "waiting_for_owner" && <a href="../company/settings/instance/plugins/srahmel.m365#m365-inbox" style={{ textDecoration: "underline" }}>{t.ownerLink}</a>}
+      {(item.state === "waiting_for_agent" || item.state === "waiting_for_owner") && <p><time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time> · {item.id.slice(0, 8)}</p>}
       {item.receiptStatus === "unconfirmed" && <Button disabled={busy} onClick={() => void run(async () => {
         const current = generation.current;
         const result = await recheck({ issueId, operationId: item.id }) as { issueId: string; operationId: string; confirmed: boolean };

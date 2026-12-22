@@ -11,7 +11,7 @@ attachments. Review the full message before sending.
 
 The authenticated `task-mail-inbox` action reads existing operations in the
 host-selected company. It requires active connection management permission and
-current membership in the connection's approver list. A client cannot supply
+being the connection's owner or an explicit send delegate. A client cannot supply
 the actor or company. Private, hidden and missing tasks are excluded from
 discovery. The task card and the list share the assignment, project, agent,
 connection generation, policy revision, account, state and expiry checks.
@@ -24,6 +24,13 @@ to the task without opening a preview. The list drops cached mail labels and
 discloses no recipients or subject while waiting. Review becomes available
 again after recovery only if all current checks pass. Paused, terminated,
 missing or unauthorized agents do not qualify for this notice.
+
+If a connected account has no owner on record, members of its approver list
+see a waiting notice for each otherwise eligible pending request. This affects
+accounts connected before version 0.2.18. The notice contains no recipient,
+subject or snapshot hash and grants neither review nor sending. The intended
+owner must sign in to the account again. That renews the connection and
+invalidates the open requests, so the agent must prepare them again.
 
 The list refreshes every 30 seconds while visible and on returning to the
 page. Expiry also removes entries locally. Labels are reused in memory only
