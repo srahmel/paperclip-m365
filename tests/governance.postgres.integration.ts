@@ -234,6 +234,40 @@ test("preparing the same task mail again replaces a request from before a new si
   assert.deepEqual(await matches(true), [replacement.id]);
 });
 
+test("a newer task mail retires only an undecided request of its own task and mailbox", async () => {
+  const legacy = await fixture();
+  const row = { ...legacy, id: randomUUID(), issueId: randomUUID(), mailIntentHash: "7".repeat(64) };
+  const sending = { ...row, id: randomUUID(), mailIntentHash: "8".repeat(64) };
+  assert.equal(await store.insertOperation(row), true);
+  assert.equal(await store.insertOperation(sending), true);
+  const pending = async (issueId = row.issueId, connectionId = row.connectionId!) => (await store.pendingTaskMail(companyId, issueId, connectionId)).map(item => item.id).sort();
+  assert.deepEqual(await pending(), [row.id, sending.id].sort());
+  assert.deepEqual(await pending(randomUUID()), []);
+  assert.deepEqual(await pending(row.issueId, randomUUID()), []);
+  assert.equal(await store.reserve({ ...reservation(sending), taskApproval: { issueId: row.issueId, userId } }), true);
+  const replacementId = randomUUID();
+  const supersede = (operationId: string, issueId = row.issueId) => store.supersedeTaskMail({ companyId, issueId, operationId, agentId, replacementId });
+  assert.equal(await supersede(sending.id), false);
+  assert.equal(await supersede(row.id, randomUUID()), false);
+  assert.equal(await supersede(row.id), true);
+  assert.equal(await supersede(row.id), false);
+  assert.deepEqual(await pending(), []);
+  assert.equal(await store.reserve({ ...reservation(row), taskApproval: { issueId: row.issueId, userId } }), false);
+  const retired = await store.findOperation(companyId, row.id);
+  assert.equal(retired?.state, "invalidated");
+  assert.equal(retired?.envelope, null);
+  assert.equal(retired?.audit.at(-1)?.reason, "superseded");
+  assert.equal(retired?.audit.at(-1)?.correlationId, replacementId);
+  const actions = new Map<string, (params: Record<string, unknown>) => Promise<unknown>>();
+  registerTaskMail({ ctx: { db: database(), jobs: { register() {} }, issues: { get: async () => ({ companyId, id: row.issueId, projectId: row.projectId, assigneeAgentId: agentId, status: "in_review" }) } } as unknown as PluginContext,
+    governance: {} as GovernanceService, runtime: {} as never, track: work => work(), authorizeHuman: async () => ({ companyId, userId }),
+    registerAction: (key, action) => { actions.set(key, async params => action(params, {} as never)); } });
+  const shown = (await actions.get("task-mail-list")!({ issueId: row.issueId }) as { id: string; reason: string; actionable: boolean }[]).find(item => item.id === row.id);
+  assert.equal(shown?.reason, "superseded");
+  assert.equal(shown?.actionable, false);
+  assert.equal(await store.finish({ ...reservation(sending), executorNonce: (await store.findOperation(companyId, sending.id))!.executorNonce!, state: "succeeded", result: null }), true);
+});
+
 test("account profile migration preserves grants and exclusions, including after all agents are revoked", async () => {
   const [before] = await sql.unsafe(`SELECT policy_bindings,account_access_rules FROM "${namespace}".connections WHERE company_id=$1 AND id=$2`, [companyId,agentId]);
   assert.deepEqual(before.account_access_rules, [{operationType:"mail-get-message",resources:["work-only"]}]);

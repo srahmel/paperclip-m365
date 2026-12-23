@@ -17,8 +17,8 @@ live mailbox acceptance.
 | mail-prepare-create-draft | draftsFolderId, message |
 | mail-prepare-update-draft | folderId, messageId, changes |
 | mail-prepare-reply-draft | sourceFolderId, messageId, draftsFolderId, bodyText |
-| mail-prepare-send | message, issueId for task approval, optional issueAttachmentIds |
-| mail-prepare-send-draft | issueId, folderId, messageId |
+| mail-prepare-send | message, issueId for task approval, optional issueAttachmentIds and replacesOperationIds |
+| mail-prepare-send-draft | issueId, folderId, messageId, optional replacesOperationIds |
 | mail-prepare-delete | folderId, messageId |
 
 All objects use closed schemas and runtime validation. `message` contains subject,

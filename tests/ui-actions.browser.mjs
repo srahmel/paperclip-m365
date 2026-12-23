@@ -72,7 +72,7 @@ async function checkMail(page) {
   await dialog.getByRole("button", { name: "Schließen" }).click();
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Opening the preview executed an action");
   const panel = panelOf(page);
-  await panel.getByText("Frühere Anfragen (2)").click();
+  await panel.getByText("Frühere Anfragen (3)").click();
   await panel.getByText(/Aufgabe abgeschlossen oder abgebrochen/).waitFor();
   assert.equal(await panel.getByRole("button", { name: "E-Mail prüfen" }).count(), 0);
   assert.equal(await cardOf(page).getByRole("button", { name: "E-Mail prüfen" }).count(), 1);

@@ -140,6 +140,21 @@ export class SqlGovernanceStore implements GovernanceStore {
     return rows.map(row => String(row.id));
   }
 
+  async pendingTaskMail(companyId: string, issueId: string, connectionId: string): Promise<OperationRecord[]> {
+    return (await this.#query(`SELECT * FROM ${this.#operations} WHERE company_id=$1 AND issue_id=$2 AND connection_id=$3
+      AND operation_type='mail-send' AND state='pending' AND expires_at>now() AND metadata_purged_at IS NULL
+      ORDER BY created_at DESC,id`, [companyId, issueId, connectionId])).map(materialize);
+  }
+
+  async supersedeTaskMail(input: Parameters<NonNullable<GovernanceStore["supersedeTaskMail"]>>[0]): Promise<boolean> {
+    // Only an undecided request can be replaced. A send that has already started always wins.
+    return await this.#execute(`UPDATE ${this.#operations} SET state='invalidated',snapshot_envelope=NULL,completed_at=now(),
+      metadata_purge_after=now()+(metadata_purge_after-created_at),
+      audit=audit || jsonb_build_array(jsonb_build_object('state','invalidated','reason','superseded','actorId',$4::text,'at',now(),'correlationId',$5::text))
+      WHERE company_id=$1 AND id=$2 AND issue_id=$3 AND operation_type='mail-send' AND state='pending' AND metadata_purged_at IS NULL`,
+    [input.companyId, input.operationId, input.issueId, input.agentId, input.replacementId]) === 1;
+  }
+
   async replacePendingTaskMail(input: Parameters<NonNullable<GovernanceStore["replacePendingTaskMail"]>>[0]): Promise<boolean> {
     return await this.#execute(`UPDATE ${this.#operations} AS operation SET snapshot_hash=$6,snapshot_envelope=$7::text::jsonb,mail_intent_hash=$8,
       audit=audit || jsonb_build_array(jsonb_build_object('state','pending','actorId',$4::text,'at',now(),'correlationId',$9::text))

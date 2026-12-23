@@ -4,7 +4,7 @@ import { GovernanceService, governanceFailureSignal, type GovernanceExecutor, ty
 import { GovernanceError } from "../src/governance/types.js";
 import { ConnectionAccessError, MicrosoftAuthError } from "../src/auth/connection-manager.js";
 import { canonicalJson, validatePolicy, MAX_SNAPSHOT_BYTES } from "../src/governance/policy.js";
-import type { AgentIdentity, ConnectionPolicy, GovernanceStore, OperationRecord } from "../src/governance/types.js";
+import type { AgentIdentity, ConnectionPolicy, GovernanceStore, Json, OperationRecord } from "../src/governance/types.js";
 
 const identity: AgentIdentity = { companyId: "company-a", agentId: "agent-a", runId: "run-a", projectId: "project-a" };
 const key = { value: Buffer.alloc(32, 3).toString("base64"), version: "v1" };
@@ -39,7 +39,16 @@ function fixture(executor?: GovernanceExecutor, observe?: GovernanceObserver, re
     async insertOperation(record) { if (!live(record) || operations.has(record.id)) return false; audit(); operations.set(record.id, structuredClone(record)); return true; },
     async taskMailMatches(company, issue, hashes) {
       return [...operations.values()].filter(row => row.companyId === company && row.issueId === issue &&
-        row.mailIntentHash && hashes.includes(row.mailIntentHash) && live(row)).map(row => row.id);
+        row.mailIntentHash && hashes.includes(row.mailIntentHash) && live(row) && !["rejected", "expired", "invalidated", "failed"].includes(row.state)).map(row => row.id);
+    },
+    pendingTaskMail: async (company, issue, connection) => [...operations.values()].filter(row => row.companyId === company && row.issueId === issue &&
+      row.connectionId === connection && row.state === "pending" && Date.parse(row.expiresAt) > now.getTime()).map(row => structuredClone(row)),
+    supersedeTaskMail: async input => {
+      const record = operations.get(input.operationId);
+      if (!record || record.companyId !== input.companyId || record.issueId !== input.issueId || record.state !== "pending") return false;
+      record.state = "invalidated"; record.envelope = null;
+      record.audit.push({ state: "invalidated", reason: "superseded", actorId: input.agentId, at: now.toISOString(), correlationId: input.replacementId });
+      return true;
     },
     async findOperation(company, id) { const record = operations.get(id); return record?.companyId === company ? structuredClone(record) : null; },
     async listOperations(company, limit) { return [...operations.values()].filter((record) => record.companyId === company).slice(0, limit).map((record) => structuredClone(record)); },
@@ -417,6 +426,73 @@ describe("GovernanceService", () => {
       taskApproval: { issueId, userId: "user-a", snapshotHash: op.snapshotHash, assertIssue } })).rejects.toThrow("operation_state_invalid");
     await expect(f.service.prepare(taskRequest)).rejects.toThrow("operation_invalidated");
     expect(f.operations.size).toBe(1);
+  });
+
+  describe("a newer version of a task mail", () => {
+    const issueId = "issue-a";
+    const mail = (to: string[], bodyText: string, extra: Record<string, Json> = {}) => ({ ...request, issueId,
+      payload: { version: 1, message: { subject: "Synthetic", bodyText, toRecipients: to, ...extra }, attachmentHashes: [] } });
+    const open = (f: ReturnType<typeof fixture>) => [...f.operations.values()].filter(row => row.state === "pending").map(row => row.id);
+
+    it("replaces the previous one to the same person, even with another subject, spelling or recipient list", async () => {
+      const executor = vi.fn(async () => ({ state: "succeeded" as const, result: null }));
+      const f = fixture(executor);
+      const first = await f.service.prepare(mail(["one@example.test"], "First"));
+      const second = await f.service.prepare(mail(["ONE@example.test", "two@example.test"], "Second", { subject: "New subject" }));
+      expect(first).not.toHaveProperty("replaced");
+      expect(second.replaced).toEqual([{ operationId: first.id, editedByOperator: false }]);
+      expect(open(f)).toEqual([second.id]);
+      expect(f.operations.get(first.id)).toMatchObject({ state: "invalidated", envelope: null });
+      expect(f.operations.get(first.id)!.audit.at(-1)).toMatchObject({ reason: "superseded", correlationId: second.id });
+      await expect(f.service.execute({ companyId: identity.companyId, operationId: first.id,
+        taskApproval: { issueId, userId: "user-a", snapshotHash: first.snapshotHash, assertIssue: async () => {} } })).rejects.toThrow("operation_state_invalid");
+      expect(executor).not.toHaveBeenCalled();
+      // Going back to the first wording is a new version too.
+      const third = await f.service.prepare(mail(["one@example.test"], "First"));
+      expect(third.replaced?.map(item => item.operationId)).toEqual([second.id]);
+      expect(open(f)).toEqual([third.id]);
+    });
+
+    it("keeps mails to other people, in other tasks and explicitly separate ones", async () => {
+      const f = fixture();
+      const first = await f.service.prepare(mail(["one@example.test"], "First"));
+      const others = [
+        await f.service.prepare(mail(["two@example.test"], "Other person", { ccRecipients: ["one@example.test"] })),
+        await f.service.prepare({ ...mail(["one@example.test"], "Other task"), issueId: "issue-b" }),
+        await f.service.prepare({ ...mail(["one@example.test"], "Separate"), replacesOperationIds: [] }),
+      ];
+      expect(open(f)).toEqual([first.id, ...others.map(item => item.id)]);
+      expect(others.some(item => item.replaced)).toBe(false);
+    });
+
+    it("replaces named requests after a corrected recipient and rejects foreign or sent ones", async () => {
+      const f = fixture(vi.fn(async () => ({ state: "succeeded" as const, result: null })));
+      const wrong = await f.service.prepare(mail(["wrong@example.test"], "Text"));
+      const foreign = await f.service.prepare({ ...mail(["wrong@example.test"], "Text"), issueId: "issue-b" });
+      const right = (id: string) => ({ ...mail(["right@example.test"], "Text"), replacesOperationIds: [id] });
+      await expect(f.service.prepare(right(foreign.id))).rejects.toThrow("operation_not_found");
+      const corrected = await f.service.prepare(right(wrong.id));
+      expect(corrected.replaced?.map(item => item.operationId)).toEqual([wrong.id]);
+      // A retry finds the same request and does not fail because the old one is gone.
+      expect((await f.service.prepare(right(wrong.id))).id).toBe(corrected.id);
+      await f.service.execute({ companyId: identity.companyId, operationId: corrected.id,
+        taskApproval: { issueId, userId: "user-a", snapshotHash: corrected.snapshotHash, assertIssue: async () => {} } });
+      await expect(f.service.prepare({ ...mail(["third@example.test"], "Text"), replacesOperationIds: [corrected.id] })).rejects.toThrow("operation_invalidated");
+      await expect(f.service.prepare({ ...request, replacesOperationIds: [] })).rejects.toThrow("input_invalid");
+      expect(open(f)).toEqual([foreign.id]);
+    });
+
+    it("leaves one version open after parallel calls and none beside a send that just started", async () => {
+      const f = fixture();
+      const versions = await Promise.all(["A", "B", "C"].map(text => f.service.prepare(mail(["one@example.test"], text))));
+      expect(open(f)).toEqual([versions[2]!.id]);
+      vi.spyOn(f.store, "supersedeTaskMail").mockImplementationOnce(async input => {
+        f.operations.get(input.operationId)!.state = "executing";
+        return false;
+      });
+      await expect(f.service.prepare(mail(["one@example.test"], "D"))).rejects.toThrow("operation_invalidated");
+      expect(open(f)).toEqual([]);
+    });
   });
 
   it("rejects self-approval and execution even if a colliding agent ID is listed as a live human approver", async () => {

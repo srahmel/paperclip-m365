@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Component, SignalEvent } from "../telemetry/types.js";
 import type { ConnectionPolicy } from "./types.js";
-import { ConnectionAccessError, MicrosoftAuthError, decryptCache, encryptCache } from "../auth/connection-manager.js";
+import { ConnectionAccessError, MicrosoftAuthError, decryptCache, encryptCache, type CacheKey } from "../auth/connection-manager.js";
 import { authorizePolicy, canonicalJson, draftSendIntentHash, immutableJson, MAX_RESULT_BYTES, MAX_PRIVATE_RESULT_BYTES, publicResult, privateResult, requireId, requireIdentity, requireOperationType, requireResource, validatePolicy } from "./policy.js";
 import { GovernanceError, type AgentBinding, type AgentIdentity, type GovernanceStore, type Json, type KeyResolver, type OperationRecord, type FullOperationRecord, type PublicResultSummary, type PrivateOperationResult, type OperationSnapshot, type OperationType } from "./types.js";
 import { DEFAULT_TASK_MAIL_APPROVAL_MINUTES, MAX_TASK_MAIL_APPROVAL_MINUTES } from "./task-mail-settings.js";
@@ -19,6 +19,8 @@ export function governanceFailureSignal(error: unknown, component: Component): S
   if (error.code === "token_unavailable") return { kind: "fault", errorClass: "token", component };
   return null;
 }
+export interface ReplacedTaskMail { operationId: string; editedByOperator: boolean }
+export type PreparedOperation = PublicOperation & { replaced?: ReplacedTaskMail[] };
 export type PublicOperation = Omit<OperationRecord, "envelope" | "tenantId" | "homeAccountId" | "privateResultEnvelope" | "privateResultExpiresAt" | "mailIntentHash">;
 const snapshotKeys = ["schemaVersion", "companyId", "agentId", "runId", "projectId", "connectionId", "operationType", "resource", "payload", "policyRevision", "connectionGeneration", "expiresAt", "tenantId", "homeAccountId"].sort();
 
@@ -33,6 +35,7 @@ export class GovernanceService {
   readonly #privateResultTtlMs: number;
   readonly #metadataTtlMs: number;
   readonly #observe?: GovernanceObserver;
+  readonly #taskOrder = new Map<string, Promise<void>>();
   constructor(input: { store: GovernanceStore; resolveKey: KeyResolver; executor?: GovernanceExecutor; authorizeAgent?: (companyId: string, agentId: string) => Promise<boolean>; authorizeApprover?: (companyId: string, userId: string) => Promise<boolean>; now?: () => Date; newId?: () => string; privateResultTtlMs?: number; metadataTtlMs?: number; observe?: GovernanceObserver }) {
     this.#store = input.store;
     this.#resolveKey = input.resolveKey;
@@ -74,14 +77,15 @@ export class GovernanceService {
     return { authorized: true as const, policyRevision: policy.revision, connectionGeneration: policy.generation };
   }
 
-  async prepare(input: { identity: AgentIdentity; connectionId: string; operationType: OperationType; resource: string; payload: Json; ttlMs?: number; issueId?: string;
-    expectedAuthority?: Pick<ConnectionPolicy, "revision" | "generation" | "tenantId" | "homeAccountId"> }): Promise<PublicOperation> {
+  async prepare(input: { identity: AgentIdentity; connectionId: string; operationType: OperationType; resource: string; payload: Json; ttlMs?: number; issueId?: string; replacesOperationIds?: string[];
+    expectedAuthority?: Pick<ConnectionPolicy, "revision" | "generation" | "tenantId" | "homeAccountId"> }): Promise<PreparedOperation> {
     requireIdentity(input.identity); requireId(input.connectionId);
     requireOperationType(input.operationType, false); requireResource(input.resource);
     if (input.issueId !== undefined) {
       requireId(input.issueId);
       if (input.operationType !== "mail-send") throw new GovernanceError("operation_forbidden");
-    }
+    } else if (input.replacesOperationIds !== undefined) throw new GovernanceError("input_invalid");
+    input.replacesOperationIds?.forEach(requireId);
     const ttlMs = input.ttlMs ?? (input.issueId ? DEFAULT_TASK_MAIL_APPROVAL_MINUTES : 15) * 60_000;
     const maxTtlMs = (input.issueId ? MAX_TASK_MAIL_APPROVAL_MINUTES : 60) * 60_000;
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > maxTtlMs) throw new GovernanceError("expiry_invalid");
@@ -101,17 +105,45 @@ export class GovernanceService {
       ...(input.issueId ? { issueId: input.issueId } : {}),
     });
     const canonical = canonicalJson(snapshot);
-    const intents = snapshot.issueId ? taskMailIntents(snapshot) : [];
-    if (snapshot.issueId) {
-      const pending = await this.#existingTaskMail(snapshot, intents);
-      if (pending) return pending;
+    const { issueId } = snapshot;
+    if (!issueId) {
+      const record = this.#newRecord(snapshot, canonical, now, await this.#key(snapshot.companyId));
+      if (!await this.#storage(() => this.#store.insertOperation(record))) throw new GovernanceError("operation_invalidated");
+      return publicOperation(record);
     }
+    return this.#inTaskOrder(`${snapshot.companyId}:${issueId}`, async () => {
+      const intents = taskMailIntents(snapshot);
+      const key = await this.#key(snapshot.companyId);
+      const outdated = await this.#outdatedTaskMail(snapshot, key, input.replacesOperationIds);
+      const existing = await this.#existingTaskMail(snapshot, key, intents, outdated);
+      const record = existing ? null : this.#newRecord(snapshot, canonical, now, key, intents[0]);
+      const replacementId = existing?.id ?? record!.id;
+      // Retire first: two versions of one mail must never be sendable at the same time.
+      const replaced: ReplacedTaskMail[] = [];
+      for (const old of outdated) {
+        if (old.id === replacementId) continue;
+        if (await this.#storage(() => this.#store.supersedeTaskMail!({ companyId: snapshot.companyId, issueId,
+          operationId: old.id, agentId: snapshot.agentId, replacementId }))) {
+          replaced.push({ operationId: old.id, editedByOperator: old.audit.filter(entry => entry.state === "pending").length > 1 });
+        } else this.#assertNotSent(await this.#find(snapshot.companyId, old.id));
+      }
+      let operation = existing;
+      if (record) {
+        if (await this.#storage(() => this.#store.insertOperation(record))) operation = publicOperation(record);
+        // Another preparation may have won the unique index race.
+        else operation = await this.#existingTaskMail(snapshot, key, intents, []);
+      }
+      if (!operation) throw new GovernanceError("operation_invalidated");
+      return replaced.length ? { ...operation, replaced } : operation;
+    });
+  }
+
+  #newRecord(snapshot: Readonly<OperationSnapshot>, canonical: string, now: Date, key: CacheKey, mailIntentHash?: string): OperationRecord {
     const id = this.#newId(); requireId(id);
-    const key = await this.#key(input.identity.companyId);
     let envelope;
     try { envelope = encryptCache(canonical, key, snapshot.companyId, `operation:${id}`); }
     catch { throw new GovernanceError("key_unavailable"); }
-    const record: OperationRecord = {
+    return {
       id, companyId: snapshot.companyId, connectionId: snapshot.connectionId, agentId: snapshot.agentId,
       runId: snapshot.runId, projectId: snapshot.projectId, operationType: snapshot.operationType,
       resource: snapshot.resource, policyRevision: snapshot.policyRevision, connectionGeneration: snapshot.connectionGeneration,
@@ -119,18 +151,54 @@ export class GovernanceService {
       snapshotHash: hash(canonical), envelope, expiresAt: snapshot.expiresAt, createdAt: now.toISOString(),
       state: "pending", decisionUserId: null, decidedAt: null, executorNonce: null, reservedAt: null,
       completedAt: null, result: null, privateResultEnvelope: null, privateResultExpiresAt: null, metadataPurgedAt: null, metadataPurgeAfter: new Date(now.getTime()+this.#metadataTtlMs).toISOString(), audit: [{ state: "pending", actorId: snapshot.agentId, at: now.toISOString(), correlationId: id }],
-      ...(snapshot.issueId ? { issueId: snapshot.issueId, mailIntentHash: intents[0]! } : {}),
+      ...(snapshot.issueId ? { issueId: snapshot.issueId, mailIntentHash: mailIntentHash! } : {}),
     };
-    if (!await this.#storage(() => this.#store.insertOperation(record))) {
-      // Another preparation may have won the unique index race.
-      const pending = snapshot.issueId && await this.#existingTaskMail(snapshot, intents);
-      if (pending) return pending;
-      throw new GovernanceError("operation_invalidated");
-    }
-    return publicOperation(record);
   }
 
-  async #existingTaskMail(snapshot: Readonly<OperationSnapshot>, intents: string[]) {
+  /** Runs preparations of one task one after another, so parallel calls cannot leave two versions open. */
+  async #inTaskOrder<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.#taskOrder.get(key) ?? Promise.resolve()).then(work);
+    const settled = run.then(() => {}, () => {});
+    this.#taskOrder.set(key, settled);
+    try { return await run; }
+    finally { if (this.#taskOrder.get(key) === settled) this.#taskOrder.delete(key); }
+  }
+
+  /** Finds open requests the new mail replaces: the named ones, or by default those on the same draft or to a shared recipient. */
+  async #outdatedTaskMail(snapshot: Readonly<OperationSnapshot>, key: CacheKey, named?: string[]): Promise<OperationRecord[]> {
+    if (!this.#store.pendingTaskMail || !this.#store.supersedeTaskMail) throw new GovernanceError("storage_unavailable");
+    const pending = await this.#storage(() => this.#store.pendingTaskMail!(snapshot.companyId, snapshot.issueId!, snapshot.connectionId));
+    if (named) {
+      for (const id of named.filter(id => !pending.some(record => record.id === id))) {
+        const record = await this.#find(snapshot.companyId, id);
+        if (record.issueId !== snapshot.issueId || record.connectionId !== snapshot.connectionId) throw new GovernanceError("operation_not_found");
+        this.#assertNotSent(record);
+      }
+      return pending.filter(record => named.includes(record.id));
+    }
+    const draft = existingDraftId(snapshot);
+    const recipients = mainRecipients(snapshot);
+    const outdated: OperationRecord[] = [];
+    for (const record of pending) {
+      let previous;
+      try { previous = await this.#snapshot(record as FullOperationRecord, key); }
+      catch (error) {
+        // An unreadable snapshot can never be sent, so it needs no replacement.
+        if (error instanceof GovernanceError && ["snapshot_unavailable", "snapshot_mismatch"].includes(error.code)) continue;
+        throw error;
+      }
+      if ((draft && existingDraftId(previous) === draft) || mainRecipients(previous).some(address => recipients.includes(address))) outdated.push(record);
+    }
+    return outdated;
+  }
+
+  #assertNotSent(record: OperationRecord) {
+    if (!["rejected", "expired", "invalidated", "failed"].includes(publicOperation(record, this.#now().getTime()).state)) {
+      throw new GovernanceError("operation_invalidated");
+    }
+  }
+
+  async #existingTaskMail(snapshot: Readonly<OperationSnapshot>, key: CacheKey, intents: string[], outdated: OperationRecord[]): Promise<PublicOperation | null> {
     if (!this.#store.taskMailMatches) throw new GovernanceError("storage_unavailable");
     const matches = await this.#storage(() => this.#store.taskMailMatches!(snapshot.companyId, snapshot.issueId!, intents, true));
     if (!matches.length) return null;
@@ -141,9 +209,13 @@ export class GovernanceService {
         record.connectionGeneration !== snapshot.connectionGeneration || record.policyRevision !== snapshot.policyRevision ||
         record.tenantId !== snapshot.tenantId || record.homeAccountId !== snapshot.homeAccountId ||
         Date.parse(record.expiresAt) <= this.#now().getTime()) throw new GovernanceError("operation_invalidated");
-    const previous = await this.#snapshot(record);
-    if (taskMailIntents(previous)[0] !== intents[0] || (existingDraftId(snapshot) &&
-        canonicalJson(previous.payload) !== canonicalJson(snapshot.payload))) throw new GovernanceError("operation_invalidated");
+    const previous = await this.#snapshot(record, key);
+    if (taskMailIntents(previous)[0] !== intents[0]) throw new GovernanceError("operation_invalidated");
+    if (existingDraftId(snapshot) && canonicalJson(previous.payload) !== canonicalJson(snapshot.payload)) {
+      // The Outlook draft changed since the last request. The new version replaces it.
+      if (outdated.some(old => old.id === record.id)) return null;
+      throw new GovernanceError("operation_invalidated");
+    }
     return publicOperation(record);
   }
 
@@ -372,9 +444,9 @@ export class GovernanceService {
     return policy;
   }
 
-  async #snapshot(record: FullOperationRecord): Promise<Readonly<OperationSnapshot>> {
+  async #snapshot(record: FullOperationRecord, knownKey?: CacheKey): Promise<Readonly<OperationSnapshot>> {
     if (!record.envelope) throw new GovernanceError("snapshot_unavailable");
-    const key = await this.#key(record.companyId);
+    const key = knownKey ?? await this.#key(record.companyId);
     let text: string;
     try { text = decryptCache(record.envelope, key, record.companyId, `operation:${record.id}`); }
     catch { throw new GovernanceError("snapshot_unavailable"); }
@@ -432,6 +504,12 @@ function existingDraftId(snapshot: Readonly<OperationSnapshot>): string | undefi
     throw new GovernanceError("payload_invalid");
   }
   return source.id;
+}
+/** The To recipients, or the first filled list when a mail has none. */
+function mainRecipients(snapshot: Readonly<OperationSnapshot>): string[] {
+  const { message } = snapshot.payload as { message: Record<string, Array<string | { emailAddress: { address: string } }> | undefined> };
+  const list = [message.toRecipients, message.ccRecipients, message.bccRecipients].find(entries => entries?.length) ?? [];
+  return list.map(entry => (typeof entry === "string" ? entry : entry.emailAddress.address).trim().toLowerCase());
 }
 function taskMailIntents(snapshot: Readonly<OperationSnapshot>): string[] {
   const draftId = existingDraftId(snapshot);

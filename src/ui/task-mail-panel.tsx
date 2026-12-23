@@ -11,7 +11,7 @@ import { MailReviewDialog } from "./mail-review.js";
 import { mailStyles } from "./mail-styles.js";
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState | "waiting_for_agent" | "waiting_for_owner"; snapshotHash?: string;
-  reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "assignment" | "unavailable" | "expired" | null;
+  reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "superseded" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
 function linkedMailOperation(): string | null {

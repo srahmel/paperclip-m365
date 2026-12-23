@@ -4,7 +4,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { GraphClient } from "../graph/client.js";
 import { NodeHttpsTransport } from "../graph/node-http.js";
 import { GraphError, type GraphRequest, type HttpTransport } from "../graph/types.js";
-import type { GovernanceExecutor, GovernanceObserver, GovernanceService } from "../governance/governance-service.js";
+import type { GovernanceExecutor, GovernanceObserver, GovernanceService, ReplacedTaskMail } from "../governance/governance-service.js";
 import { authorizePolicy, canonicalJson, immutableJson, privateResult, requireId } from "../governance/policy.js";
 import { agentIdentity } from "../governance/runtime.js";
 import { isTaskMailApprovalMinutes, taskMailApprovalKey } from "../governance/task-mail-settings.js";
@@ -24,6 +24,22 @@ type RequestScope = {
 };
 
 /** Per-request async authority prevents concurrent agents from sharing a token context. */
+/** Undefined keeps the default. An empty list keeps every open request. */
+function replacedIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 20 || value.some(id => typeof id !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
+    throw new GovernanceError("input_invalid");
+  }
+  return value.map(id => id.toLowerCase());
+}
+function replacementNote(replaced: ReplacedTaskMail[] = []): string {
+  if (!replaced.length) return "";
+  const edited = replaced.filter(item => item.editedByOperator).map(item => item.operationId);
+  return ` It replaced ${replaced.map(item => item.operationId).join(", ")}, which can no longer be sent. ` +
+    "If that was a separate mail, prepare it again with replacesOperationIds set to []." +
+    (edited.length ? ` The operator had changed the attachments of ${edited.join(", ")}. Tell them to check the attachments of the new mail.` : "");
+}
+
 export class DomainRuntime {
   readonly #scope = new AsyncLocalStorage<RequestScope>();
   readonly #operations = new Set<AbortController>();
@@ -397,13 +413,13 @@ export class DomainRuntime {
             let issueId: string | undefined;
             let assertTask: (() => Promise<void>) | undefined;
             let changeParams = params;
-            if (tool.name === "mail-prepare-send" && params.issueAttachmentIds !== undefined && params.issueId === undefined) throw new GovernanceError("input_invalid");
+            if (tool.name === "mail-prepare-send" && (params.issueAttachmentIds !== undefined || params.replacesOperationIds !== undefined) && params.issueId === undefined) throw new GovernanceError("input_invalid");
             if (tool.name === "mail-prepare-send-draft" || tool.name === "mail-prepare-send" && params.issueId !== undefined) {
               authorizePolicy(policy, identity, "mail-send", "mailbox:self");
               ({ issueId, assertTask } = await this.#taskAuthority(identity, params.issueId));
             }
             if (tool.name === "mail-prepare-send" && issueId) {
-              const { issueId: _issueId, issueAttachmentIds, ...mail } = params;
+              const { issueId: _issueId, issueAttachmentIds, replacesOperationIds: _replaces, ...mail } = params;
               const files = await readTaskAttachments(this.input.ctx, identity.companyId, issueId, issueAttachmentIds);
               changeParams = files.length ? { ...mail, message: appendMailAttachments(mail.message, files) } : mail;
             }
@@ -412,11 +428,11 @@ export class DomainRuntime {
             const approvalMinutes = issueId ? await this.input.ctx.state.get(taskMailApprovalKey(identity.companyId)) : null;
             await context.assertCurrent();
             await assertTask?.();
-            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, issueId,
+            const operation = await this.input.service().prepare({ identity, connectionId, ...prepared, issueId, ...(issueId ? { replacesOperationIds: replacedIds(params.replacesOperationIds) } : {}),
               ttlMs: isTaskMailApprovalMinutes(approvalMinutes) ? approvalMinutes * 60_000 : undefined,
               expectedAuthority: { revision: policy.revision, generation: policy.generation, tenantId: policy.tenantId, homeAccountId: policy.homeAccountId } });
             if (prepared.operationType === "mail-send") {
-              if (issueId) return { data: operation, content: `Mail prepared in this task's Microsoft 365 section. Request ${operation.id} expires at ${operation.expiresAt}. The operator can review and send it there. The plugin checks Sent Items and resumes the task with the result.` };
+              if (issueId) return { data: operation, content: `Mail prepared in this task's Microsoft 365 section. Request ${operation.id} expires at ${operation.expiresAt}. The operator can review and send it there. The plugin checks Sent Items and resumes the task with the result.${replacementNote(operation.replaced)}` };
               const content = `Mail prepared, awaiting approval in plugin settings. Expires at ${operation.expiresAt}. ` +
                 `Operator review path: Settings → Plugins → Microsoft 365 → Open account → Action approvals and account setup → Refresh requests. ` +
                 `Request ${operation.id}: Review exact operation → Approve this exact operation → Execute approved operation now.`;

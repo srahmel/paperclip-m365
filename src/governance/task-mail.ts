@@ -73,7 +73,7 @@ export function registerTaskMail(input: {
     const { companyId, id: issueId } = issue;
     const rows = await ctx.db.query<{ id: string; snapshotHash: string; state: OperationState; reason: string | null; expiresAt: string; sentAt: string | null; ownerMissing: boolean }>(`SELECT
       o.id, o.company_id AS "companyId", o.issue_id AS "issueId", o.state, o.snapshot_hash AS "snapshotHash",
-      CASE WHEN o.state='invalidated' AND o.audit -> -1 ->> 'reason'='withdrawn' THEN 'withdrawn'
+      CASE WHEN o.state='invalidated' AND o.audit -> -1 ->> 'reason' IN ('withdrawn','superseded') THEN o.audit -> -1 ->> 'reason'
         WHEN o.state <> 'pending' THEN NULL
         WHEN o.expires_at<=now() THEN 'expired'
         WHEN c.generation<>o.connection_generation THEN 'generation_changed'

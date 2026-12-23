@@ -40,7 +40,7 @@ export interface OperationSnapshot extends AgentIdentity {
 }
 export type OperationState = "pending" | "approved" | "rejected" | "expired" | "invalidated" | "executing" | "succeeded" | "failed" | "unknown";
 export type MailReceiptStatus = "confirmed" | "unconfirmed" | "failed";
-export interface AuditEntry { state: OperationState; actorId: string; at: string; correlationId: string; reason?: "withdrawn" }
+export interface AuditEntry { state: OperationState; actorId: string; at: string; correlationId: string; reason?: "withdrawn" | "superseded" }
 export const resultCodes = ["completed", "created", "updated", "deleted", "accepted", "failed", "unknown"] as const;
 export const resultResourceKinds = ["mail", "calendar", "drive", "none"] as const;
 export const resultErrorCodes = ["permission_denied", "not_found", "conflict", "rate_limited", "provider_unavailable", "validation_failed", "unknown"] as const;
@@ -72,6 +72,8 @@ export interface GovernanceStore {
   setPolicy(input: { companyId: string; connectionId: string; expectedRevision: number; bindings: AgentBinding[]; approverUserIds: string[]; actorId: string }): Promise<boolean>;
   insertOperation(record: OperationRecord): Promise<boolean>;
   taskMailMatches?(companyId: string, issueId: string, hashes: string[], retireExpired: boolean): Promise<string[]>;
+  pendingTaskMail?(companyId: string, issueId: string, connectionId: string): Promise<OperationRecord[]>;
+  supersedeTaskMail?(input: { companyId: string; issueId: string; operationId: string; agentId: string; replacementId: string }): Promise<boolean>;
   replacePendingTaskMail?(input: { companyId: string; operationId: string; issueId: string; userId: string; expectedHash: string;
     snapshotHash: string; envelope: EncryptedCache; mailIntentHash: string; correlationId: string }): Promise<boolean>;
   findOperation(companyId: string, operationId: string): Promise<OperationRecord | null>;

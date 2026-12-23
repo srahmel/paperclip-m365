@@ -41,6 +41,15 @@ function fixture() {
       row.companyId === company && row.issueId === issue && row.mailIntentHash && hashes.includes(row.mailIntentHash) &&
       ((row.state === "pending" && Date.parse(row.expiresAt) > Date.now()) ||
         ["approved", "executing", "succeeded", "unknown"].includes(row.state))).map(row => row.id),
+    pendingTaskMail: async (company, issue, connection) => [...records.values()].filter(row => row.companyId === company && row.issueId === issue &&
+      row.connectionId === connection && row.state === "pending" && Date.parse(row.expiresAt) > Date.now()).map(row => structuredClone(row)),
+    supersedeTaskMail: async input => {
+      const record = records.get(input.operationId);
+      if (!record || record.companyId !== input.companyId || record.issueId !== input.issueId || record.state !== "pending") return false;
+      record.state = "invalidated"; record.envelope = null;
+      record.audit.push({ state: "invalidated", reason: "superseded", actorId: input.agentId, at: new Date().toISOString(), correlationId: input.replacementId });
+      return true;
+    },
     replacePendingTaskMail: async input => {
       const record = records.get(input.operationId);
       if (!record || record.companyId !== input.companyId || record.issueId !== input.issueId || record.state !== "pending" || record.snapshotHash !== input.expectedHash) return false;
@@ -135,7 +144,7 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     for (const subject of ["A", "B"]) {
       const prepared = await createMailModule().prepare("mail-prepare-send", { connectionId, message: { ...message, subject } },
         { assertCurrent: async () => {} } as Parameters<ReturnType<typeof createMailModule>["prepare"]>[2]);
-      await f.service.prepare({ identity, connectionId, ...prepared, issueId });
+      await f.service.prepare({ identity, connectionId, ...prepared, issueId, replacesOperationIds: [] });
     }
     let reason: string | null = null;
     let ownerMissing = false;
@@ -358,6 +367,31 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     const record = f.records.get(operation.id)!;
     await expect(f.runtime.findMailReceipt({ ...identity, connectionId, connectionGeneration: 1, tenantId: "tenant", homeAccountId: "account",
       operationId: operation.id, reservedAt: record.reservedAt!, intentHash: record.mailIntentHash })).resolves.toEqual(expect.any(String));
+  });
+
+  it("tells the agent which open request a new version replaced and keeps a separate mail on request", async () => {
+    const f = fixture();
+    f.policy.bindings[0]!.rules.push({ operationType: "mail-list-messages", resources: ["mail-folder:sent"] });
+    vi.spyOn(f.harness.ctx.issues, "get").mockResolvedValue({ id: issueId, companyId, assigneeAgentId: agentId, projectId: identity.projectId, status: "in_review" } as Issue);
+    f.send.mockResolvedValue({ status: 200, headers: {}, body: Buffer.from('{"id":"sent"}') });
+    const prepare = (bodyText: string, extra = {}) => f.harness.executeTool("mail-prepare-send", { connectionId, issueId, message: { ...message, bodyText }, ...extra }, identity);
+    const id = (result: { data?: unknown }) => (result.data as OperationRecord).id;
+    const first = await prepare("First");
+    expect(first.content).not.toContain("replaced");
+    const second = await prepare("Second");
+    expect(second.data).toMatchObject({ replaced: [{ operationId: id(first), editedByOperator: false }] });
+    expect(second.content).toContain(`It replaced ${id(first)}`);
+    expect(second.content).not.toContain("attachments");
+    f.records.get(id(second))!.audit.push({ state: "pending", actorId: "approver", at: new Date().toISOString(), correlationId: "edit" });
+    const separate = await prepare("Separate", { replacesOperationIds: [] });
+    expect([...f.records.values()].filter(row => row.state === "pending").map(row => row.id)).toEqual([id(second), id(separate)]);
+    const third = await prepare("Third", { replacesOperationIds: [id(second).toUpperCase()] });
+    expect(third.content).toContain(`The operator had changed the attachments of ${id(second)}`);
+    for (const extra of [{ replacesOperationIds: ["not-an-id"] }, { replacesOperationIds: id(third) }]) {
+      await expect(prepare("Invalid", extra)).resolves.toEqual({ error: "input_invalid" });
+    }
+    await expect(f.harness.executeTool("mail-prepare-send", { connectionId, message, replacesOperationIds: [] }, identity)).resolves.toEqual({ error: "input_invalid" });
+    expect(f.records.get(id(third))?.state).toBe("pending");
   });
 
   it("prepares an assigned task from a follow-up without target run history, sends once after approval, and wakes the task only after recording the exact Sent Items match", async () => {

@@ -29,8 +29,8 @@ being the connection's owner or an explicit send delegate. A client cannot suppl
 the actor or company. Private, hidden and missing tasks are excluded from
 discovery. The task card and the list share the assignment, project, agent,
 connection generation, policy revision, account, state and expiry checks.
-Only pending operations are included. Distinct messages on one task stay
-separate. No mirror record, task update or follow-up confirmation is created.
+Only pending operations are included. Distinct messages on one task to
+different recipients stay separate. No mirror record, task update or follow-up confirmation is created.
 
 If the assigned agent reports a runtime error, the task and personal list
 show a waiting notice for each otherwise eligible pending request. It links
@@ -46,6 +46,17 @@ subject or snapshot hash and grants neither review nor sending. The intended
 owner must sign in to the account again. That renews the connection and
 invalidates the open requests, so the agent must prepare them again. Preparing
 the same message replaces its invalidated request.
+
+A newer version replaces the previous one. When an agent prepares a mail in a
+task, the plugin first retires open requests of the same task and mailbox that
+use the same Outlook draft or share a To recipient, ignoring subject and text.
+The old request moves to the earlier requests as replaced and can no longer be
+sent. Requests that are already being sent or were sent are never changed. If a
+send starts in the meantime, the new preparation fails instead. An agent passes
+`replacesOperationIds: []` to keep a separate mail to the same person open, or
+lists the requests to replace after correcting a wrong recipient. The tool
+result names the replaced requests and says whether the operator had changed
+their attachments.
 
 Open requests appear in a card directly above the task's composer, where
 Paperclip shows its own pending requests. The card lists the subject, first

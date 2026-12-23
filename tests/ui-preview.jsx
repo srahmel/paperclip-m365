@@ -74,6 +74,7 @@ function App() {
       { ...taskOperation, snapshotHash: (await taskPreview(taskOperation, currentFiles)).snapshotHash },
       { ...taskOperation, id: "receipt", state: "succeeded", receiptStatus: checkedReceipt.current ? "confirmed" : "unconfirmed" },
       { ...taskOperation, id: "closed", state: "invalidated", reason: "closed" },
+      { ...taskOperation, id: "superseded", state: "invalidated", reason: "superseded" },
       { ...taskOperation, id: "expired", state: "expired" },
     ] : [];
     if (name === "task-mail-recheck" && parameters.operationId === "receipt") {
