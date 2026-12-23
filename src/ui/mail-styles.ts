@@ -17,7 +17,7 @@ export const mailStyles = `
 .m365-ui .m365-mail-list { border: 1px solid var(--border, #808080); border-radius: 12px; background: var(--card, Canvas); color: var(--card-foreground, CanvasText); padding: 0 18px; }
 .m365-ui .m365-mail-list > .m365-mail-row { margin: 0; padding-block: 14px; }
 .m365-ui .m365-mail-search { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--input, #808080); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
-.m365-ui .m365-mail-decisions { display: grid; gap: 12px; }
+.m365-ui.m365-mail-decisions { display: grid; gap: 12px; }
 .m365-ui .m365-dialog { position: fixed; inset: 0; box-sizing: border-box; width: min(44rem, calc(100% - 1rem)); max-height: 85dvh; margin: auto; padding: 0; overflow: hidden;
   border: 1px solid var(--border, #808080); border-radius: 8px; background: var(--background, Canvas); color: var(--foreground, CanvasText);
   box-shadow: 0 10px 15px -3px rgb(0 0 0 / .1); font-size: 14px; line-height: 20px; }

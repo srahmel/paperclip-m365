@@ -201,6 +201,8 @@ async function checkShell(page) {
   assert.equal(await cards.count(), 2);
   assert(await cards.last().evaluate(card => Boolean(document.querySelector("[data-needs-you-summary]").compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) &&
     Boolean(card.compareDocumentPosition(document.querySelector('[data-testid="host-card"]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  const [upper, lower] = [await cards.first().boundingBox(), await cards.last().boundingBox()];
+  assert(lower.y - upper.y - upper.height >= 8, "Inbox cards must not touch each other");
   await inbox.getByRole("button", { name: "waiting" }).click();
   await cards.first().waitFor({ state: "detached" });
   await inbox.getByRole("button", { name: "needs" }).click();
