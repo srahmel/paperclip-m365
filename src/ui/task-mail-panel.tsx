@@ -11,6 +11,11 @@ type TaskMailRequest = { id: string; companyId: string; issueId: string; state: 
   reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
+// Without left or right, the fixed notice keeps the horizontal position of the task column.
+const noticeStyles = `
+.m365-ui .m365-mail-notice { position: fixed; top: 4rem; z-index: 20; max-width: calc(100vw - 2rem); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
+`;
+
 const dialogDivider = "1px solid var(--border, #808080)";
 
 function linkedMailOperation(): string | null {
@@ -31,6 +36,7 @@ const copy = {
     unavailable: "Die verlinkte Versandfreigabe ist abgelaufen oder nicht verfügbar.",
     waiting_for_owner: "Eine E-Mail wartet auf deine Freigabe, kann aber noch nicht geöffnet werden: Für das Microsoft-Konto ist kein Kontoinhaber hinterlegt. Melde dich in den Microsoft-365-Einstellungen für dieses Konto erneut an. Der Agent muss die E-Mail danach neu vorbereiten.",
     ownerLink: "Microsoft-365-Einstellungen öffnen",
+    noticeOne: "1 E-Mail wartet auf Versandfreigabe", noticeMany: "E-Mails warten auf Versandfreigabe",
     waiting_for_agent: "Der zuständige Agent hat einen Fehler gemeldet. Die Anfrage bleibt offen. Sobald der Agent wieder verfügbar ist, kannst du die E-Mail prüfen.",
     closed: "Aufgabe abgeschlossen oder abgebrochen. Kein Versand möglich.",
     assignment: "Die Zuweisung hat sich geändert. Kein Versand möglich.",
@@ -49,6 +55,7 @@ const copy = {
     unavailable: "The linked approval has expired or is unavailable.",
     waiting_for_owner: "An email is awaiting your approval but cannot be opened yet: this Microsoft account has no owner on record. Sign in to this account again in the Microsoft 365 settings. The agent must then prepare the email again.",
     ownerLink: "Open Microsoft 365 settings",
+    noticeOne: "1 email awaiting your approval", noticeMany: "emails awaiting your approval",
     waiting_for_agent: "The assigned agent encountered an error. This request is still pending. You can review it once the agent is available again.",
     closed: "Task closed or cancelled. Sending is disabled.",
     assignment: "Assignment changed. Sending is disabled.",
@@ -89,6 +96,16 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   const generation = useRef(0);
   const openedLink = useRef(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [card, setCard] = useState<HTMLElement | null>(null);
+  const [cardVisible, setCardVisible] = useState(true);
+
+  // Paperclip opens long tasks at the latest comment, which leaves this card far above the visible area.
+  useEffect(() => {
+    if (!card) return;
+    const observer = new IntersectionObserver(entries => setCardVisible(entries.at(-1)!.isIntersecting));
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [card]);
 
   useEffect(() => {
     let active = true;
@@ -183,13 +200,26 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
     setReview(null);
     setUnavailable(false);
     setError(false);
+    if (linkedOperation && linkedMailOperation() === linkedOperation) {
+      // Drop the consumed link so that following the same link again reopens the review.
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
   }
 
   if (!rows?.length && !error && !showDialog) return null;
   const previous = (item: TaskMailRequest) => ["invalidated", "expired", "rejected"].includes(item.state);
   const history = rows?.filter(previous) ?? [];
-  return <section className="m365-ui" aria-label={t.title}>
-    <style>{actionStyles}</style>
+  const waiting = rows?.filter(item => item.state === "pending" || item.state === "waiting_for_owner") ?? [];
+  function showWaiting() {
+    if (waiting.length === 1 && waiting[0]!.state === "pending") void openReview(waiting[0]!.id);
+    else card?.scrollIntoView({ block: "center" });
+  }
+  return <section ref={setCard} className="m365-ui" aria-label={t.title}>
+    <style>{actionStyles + noticeStyles}</style>
+    {!cardVisible && !showDialog && waiting.length > 0 && <div className="m365-mail-notice">
+      <Button variant="primary" disabled={busy} onClick={showWaiting}>↑ {waiting.length === 1 ? t.noticeOne : `${waiting.length} ${t.noticeMany}`}</Button>
+    </div>}
     <h3>{t.title}</h3>
     {rows?.length ? <a href="../company/settings/instance/plugins/srahmel.m365#m365-inbox" style={{ textDecoration: "underline" }}>
       {t === copy.de ? "Meine Versandfreigaben" : "My email approvals"}

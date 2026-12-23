@@ -130,6 +130,35 @@ async function checkInbox(page) {
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
 }
 
+async function checkNotice(page) {
+  await page.goto(`${origin}/TST/issues/TST-21`);
+  const panel = page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
+  await panel.getByRole("button", { name: "E-Mail prüfen" }).waitFor();
+  const notice = panel.getByRole("button", { name: /1 E-Mail wartet auf Versandfreigabe/ });
+  await page.evaluate(() => scrollTo(0, 0));
+  await notice.waitFor({ state: "detached" });
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  await notice.waitFor();
+  await checkControls(page.locator(".m365-mail-notice"), ["↑ 1 E-Mail wartet auf Versandfreigabe"]);
+  const box = await notice.boundingBox();
+  const { width, height } = page.viewportSize();
+  assert(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, "The notice is outside the viewport");
+  const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
+  await notice.click();
+  await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
+  assert.equal(await notice.count(), 0);
+  await review.getByRole("button", { name: "Schließen" }).click();
+  // Following the same link again after closing must reopen the review.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.evaluate(id => { location.hash = "#m365-mail-" + id; }, operation);
+    await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
+    await review.getByRole("button", { name: "Schließen" }).click();
+    await review.waitFor({ state: "detached" });
+    assert.equal(new URL(page.url()).hash, "");
+  }
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
+}
+
 async function checkSettings(page) {
   const settings = page.locator(".m365-settings");
   const button = name => settings.getByRole("button", { name, exact: true });
@@ -177,6 +206,7 @@ try {
       await checkMail(page);
       await checkInbox(page);
       await checkSettings(page);
+      await checkNotice(page);
       assert.deepEqual(pageErrors, []);
       console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
       await page.close();

@@ -33,6 +33,13 @@ owner must sign in to the account again. That renews the connection and
 invalidates the open requests, so the agent must prepare them again. Preparing
 the same message replaces its invalidated request.
 
+Paperclip opens long tasks at the latest comment, so the card at the top of
+the task can be out of view. While it is and a request is pending, the card
+shows a fixed notice with the number of requests. The notice opens a single
+request for review and scrolls to the card if there are several. It never
+sends or decides. It is part of the existing task slot and needs no
+additional capability.
+
 The list refreshes every 30 seconds while visible and on returning to the
 page. Expiry also removes entries locally. Labels are reused in memory only
 for an unchanged operation and snapshot in the same company and user session.
