@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MailPage, MailShell, SettingsPage, TaskMailPanel } from "../src/ui/index.js";
-import { Fixture, useHostLocation, useHostNavigation } from "./ui-preview-sdk.jsx";
+import { CompanyPrefix, Fixture, useHostLocation, useHostNavigation } from "./ui-preview-sdk.jsx";
 import { browserCanonicalJson } from "../src/ui/operation-preview-model.js";
 
 const companyA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -130,7 +130,7 @@ function App() {
     <div data-testid="task-chat-thread" style={{ display: "flex", flexDirection: "column", height: "38rem" }}>
       <div data-testid="task-chat-scroller" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <div data-testid="slot-frame" style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 12 }}>
-          <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
+          <CompanyPrefix.Provider value=""><TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} /></CompanyPrefix.Provider>
         </div>
         <div style={{ height: "80rem" }}>Synthetischer Verlauf</div>
       </div>

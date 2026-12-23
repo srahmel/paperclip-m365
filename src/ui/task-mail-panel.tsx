@@ -25,6 +25,9 @@ function subscribeToMailLink(onChange: () => void) {
   return () => window.removeEventListener("hashchange", onChange);
 }
 
+/** The host gives task slots no company prefix, so links start from the task path `/<company>/issues/<task>`. */
+const companyPath = (path: string) => new URL(`..${path}`, window.location.href).pathname;
+
 const isOpen = (item: TaskMailRequest) => item.state === "pending" || item.state === "waiting_for_owner" || item.state === "waiting_for_agent";
 const isPrevious = (item: TaskMailRequest) => ["invalidated", "expired", "rejected"].includes(item.state);
 
@@ -153,7 +156,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
         {item.state === "pending"
           ? <p className={label ? "m365-muted" : undefined}>{label?.recipient && <>{t.to} {label.recipient} · </>}{t.expires} <MailTime value={item.expiresAt} locale={locale} />{!label && <> · {item.id.slice(0, 8)}</>}</p>
           : <p className={label ? "m365-muted" : undefined}>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && <MailTime value={item.sentAt} locale={locale} />}</p>}
-        {item.state === "waiting_for_owner" && <a className="m365-link" {...navigation.linkProps("/company/settings/instance/plugins/srahmel.m365")}>{t.ownerLink}</a>}
+        {item.state === "waiting_for_owner" && <a className="m365-link" {...navigation.linkProps(companyPath("/company/settings/instance/plugins/srahmel.m365"))}>{t.ownerLink}</a>}
         {(item.state === "waiting_for_agent" || item.state === "waiting_for_owner") && <p className="m365-muted"><MailTime value={item.expiresAt} locale={locale} /> · {item.id.slice(0, 8)}</p>}
         {item.receiptStatus === "unconfirmed" && unmatched === item.id && <p role="status">{t.unmatched}</p>}
       </div>
@@ -164,7 +167,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
 
   const heading = open.length === 1 ? t.openOne : open.length ? `${open.length} ${t.openMany}` : t.title;
   const card = (current.length > 0 || error) && <section className="m365-ui m365-mail-card" aria-label={heading}>
-    <div className="m365-mail-head"><strong>{heading}</strong><a className="m365-muted" {...navigation.linkProps("/emails")}>{t.inbox}</a></div>
+    <div className="m365-mail-head"><strong>{heading}</strong><a className="m365-muted" {...navigation.linkProps(companyPath("/emails"))}>{t.inbox}</a></div>
     {error && <p role="alert">{t.error}</p>}
     {current.map(row)}
   </section>;

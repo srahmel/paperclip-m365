@@ -282,7 +282,7 @@ try {
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-    await page.goto(`${origin}/#m365-mail-${operation}`);
+    await page.goto(`${origin}/TST/issues/TST-21#m365-mail-${operation}`);
     await checkMail(page);
     await checkInbox(page);
     await checkSettings(page);
@@ -297,7 +297,7 @@ try {
   const expiry = await browser.newPage();
   await expiry.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await expiry.clock.install();
-  await expiry.goto(`${origin}/#m365-mail-${operation}`);
+  await expiry.goto(`${origin}/TST/issues/TST-21#m365-mail-${operation}`);
   const inbox = expiry.locator("#m365-inbox");
   await inbox.getByText("Meine Versandfreigaben (2)").waitFor({ state: "attached" });
   await expiry.getByRole("dialog").waitFor();
