@@ -88,18 +88,18 @@ async function checkInbox(page) {
   await search.fill("TWO@");
   await inbox.getByText("Meine Versandfreigaben (1 / 2)").waitFor();
   assert.equal(await inbox.getByRole("link").count(), 1);
-  assert.equal(await inbox.getByRole("link").getAttribute("href"), "/TST/issues/TST-21#m365-mail-88888888-8888-4888-8888-888888888888");
+  await inbox.getByRole("button", { name: /E-Mail prüfen.*Zweite Mail/ }).waitFor();
   await search.fill("No match");
   await inbox.getByText(/Keine Treffer/).waitFor();
   await search.fill("");
-  const link = inbox.getByRole("link", { name: /Synthetische Freigabe/ });
-  assert.equal(await link.getAttribute("href"), `/TST/issues/TST-21#m365-mail-${operation}`);
+  const link = inbox.getByRole("button", { name: /Synthetische Freigabe/ });
+  assert.equal(await inbox.getByRole("link", { name: "TST-21 · Synthetische Aufgabe" }).first().getAttribute("href"), "/TST/issues/TST-21");
   assert(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
   await page.getByRole("button", { name: "Agentenstatus wechseln" }).click();
   await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
   await inbox.getByText(/Wartet auf den zuständigen Agenten/).waitFor();
-  assert.equal(await inbox.getByRole("link", { name: /Aufgabe öffnen/ }).getAttribute("href"), "/TST/issues/TST-21");
-  assert.equal(await inbox.getByRole("link", { name: /E-Mail prüfen/ }).count(), 0);
+  assert.equal(await inbox.getByRole("link", { name: "TST-21" }).getAttribute("href"), "/TST/issues/TST-21");
+  assert.equal(await inbox.getByRole("button", { name: /E-Mail prüfen/ }).count(), 0);
   assert.doesNotMatch(await inbox.innerText(), /Synthetische Freigabe|test@example.test/);
   await page.getByRole("button", { name: "Agentenstatus wechseln" }).click();
   await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
@@ -107,7 +107,7 @@ async function checkInbox(page) {
   await page.getByRole("button", { name: "Kontoinhaber wechseln" }).click();
   await inbox.getByRole("button", { name: "Liste aktualisieren" }).click();
   await inbox.getByText(/Wartet auf die Anmeldung des Kontoinhabers/).waitFor();
-  assert.equal(await inbox.getByRole("link", { name: /E-Mail prüfen/ }).count(), 0);
+  assert.equal(await inbox.getByRole("button", { name: /E-Mail prüfen/ }).count(), 0);
   assert.doesNotMatch(await inbox.innerText(), /Synthetische Freigabe|test@example.test/);
   const panel = cardOf(page);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -131,10 +131,10 @@ async function checkInbox(page) {
   await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
   await review.getByRole("button", { name: "Schließen" }).click();
   await cardOf(page).getByRole("link", { name: "Meine Versandfreigaben", exact: true }).click();
-  await page.waitForURL("**/TST/company/settings/instance/plugins/srahmel.m365#m365-inbox");
+  await page.waitForURL("**/TST/emails");
   await link.waitFor();
   await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
-  await inbox.getByText("Keine offenen Versandfreigaben.").waitFor();
+  await inbox.getByText("Keine E-Mails warten auf deine Freigabe.").waitFor();
   assert.equal(await inbox.getByRole("link").count(), 0);
   await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
   await link.waitFor();
@@ -156,18 +156,18 @@ async function checkCard(page) {
   assert(await gap() >= 0 && await gap() <= 12, "The card moved away from the composer");
   assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "The card overflows horizontally");
   assert.equal(await card.count(), 1);
-  if (process.env.M365_UI_SHOTS) await card.locator("xpath=ancestor::*[@data-testid='task-chat-thread']").screenshot({ path: `${process.env.M365_UI_SHOTS}/card-${page.viewportSize().width}.png` });
+  if (process.env.M365_UI_SHOTS) await card.locator("xpath=ancestor::*[@data-testid='task-chat-thread']").screenshot({ path: `${process.env.M365_UI_SHOTS}/card-${page.viewportSize().width}-${await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")}.png` });
   // Without a composer the card falls back to the task's plugin slot.
   const toggle = page.getByRole("button", { name: "Eingabefeld umschalten" });
   await toggle.click();
   await page.getByTestId("slot-frame").locator(".m365-mail-card").waitFor();
   await toggle.click();
-  await page.locator('[data-m365-mail-card] .m365-mail-card').waitFor();
+  await page.locator('[data-m365-mount] .m365-mail-card').waitFor();
   assert.equal(await card.count(), 1);
   const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
   await card.getByRole("button", { name: "E-Mail prüfen" }).click();
   await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
-  if (process.env.M365_UI_SHOTS) await page.screenshot({ path: `${process.env.M365_UI_SHOTS}/dialog-${page.viewportSize().width}.png` });
+  if (process.env.M365_UI_SHOTS) await page.screenshot({ path: `${process.env.M365_UI_SHOTS}/dialog-${page.viewportSize().width}-${await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")}.png` });
   await review.getByRole("button", { name: "Schließen" }).click();
   // Following the same link again after closing must reopen the review.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -188,7 +188,56 @@ async function checkCard(page) {
   await page.getByTestId("slot-frame").waitFor({ state: "hidden" });
 }
 
+async function checkShell(page) {
+  await page.goto(`${origin}/TST/decisions`);
+  const nav = page.getByRole("navigation", { name: "Workspace navigation" });
+  const entry = nav.getByRole("link", { name: /E-Mails/ });
+  await entry.getByLabel("2 E-Mails warten auf deine Freigabe").waitFor();
+  assert.deepEqual(await nav.locator("a, button").evaluateAll(items => items.map(item => item.textContent)), ["Tasks", "Inbox", "E-Mails2", "More"]);
+  // Open emails appear in the inbox's first folder, between its summary and the host's own cards.
+  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+  const cards = inbox.locator(".coordinator-decision-card");
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 2);
+  assert(await cards.last().evaluate(card => Boolean(document.querySelector("[data-needs-you-summary]").compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+    Boolean(card.compareDocumentPosition(document.querySelector('[data-testid="host-card"]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  await inbox.getByRole("button", { name: "waiting" }).click();
+  await cards.first().waitFor({ state: "detached" });
+  await inbox.getByRole("button", { name: "needs" }).click();
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 2);
+  // The page lists the same emails and reviews them in place.
+  await entry.click();
+  await page.waitForURL("**/TST/emails");
+  assert.equal(await entry.getAttribute("aria-current"), "page");
+  await page.getByRole("heading", { name: "E-Mails" }).waitFor();
+  const list = page.getByRole("region", { name: "Meine Versandfreigaben" });
+  await list.getByText("Meine Versandfreigaben (2)").waitFor();
+  await checkControls(list, ["E-Mail prüfen", "Liste aktualisieren"]);
+  assert(await list.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "The list overflows horizontally");
+  if (process.env.M365_UI_SHOTS) await page.screenshot({ path: `${process.env.M365_UI_SHOTS}/page-${page.viewportSize().width}-${await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")}.png` });
+  const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
+  await list.getByRole("button", { name: /Synthetische Freigabe/ }).click();
+  await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
+  await review.getByRole("button", { name: "Schließen" }).click();
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
+  // A decision from the inbox reports its outcome and updates every list at once.
+  await nav.getByRole("link", { name: "Inbox" }).click();
+  await cards.first().getByRole("button", { name: /E-Mail prüfen/ }).click();
+  await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).click();
+  await inbox.getByText(/Synthetische Freigabe: Von Microsoft angenommen/).waitFor();
+  await cards.first().waitFor({ state: "detached" });
+  assert.equal(await entry.textContent(), "E-Mails");
+  assert(await page.getByText(/simulierte Ausführungen: 1/).isVisible(), "One explicit send must dispatch exactly once");
+  await entry.click();
+  await page.getByText("Keine E-Mails warten auf deine Freigabe.").waitFor();
+  await nav.getByRole("link", { name: "Inbox" }).click();
+  await inbox.waitFor();
+  assert.equal(await inbox.getByText(/Von Microsoft angenommen/).count(), 0);
+}
+
 async function checkSettings(page) {
+  await page.goto(`${origin}/`);
   const settings = page.locator(".m365-settings");
   const button = name => settings.getByRole("button", { name, exact: true });
   const reveal = text => settings.locator("summary").filter({ hasText: new RegExp(`^${text}$`) }).click();
@@ -225,22 +274,24 @@ async function checkSettings(page) {
 
 try {
   browser = await chromium.launch();
-  for (const viewport of [{ width: 390, height: 720 }, { width: 1280, height: 900 }]) {
-    for (const colorScheme of ["dark", "light"]) {
-      const page = await browser.newPage({ viewport, colorScheme });
-      const pageErrors = [];
-      page.on("pageerror", error => pageErrors.push(error.message));
-      await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-      await page.goto(`${origin}/#m365-mail-${operation}`);
-      await checkMail(page);
-      await checkInbox(page);
-      await checkSettings(page);
-      await checkCard(page);
-      assert.deepEqual(pageErrors, []);
-      console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
-      await page.close();
-    }
-  }
+  const checkVariant = async (viewport, colorScheme) => {
+    const page = await browser.newPage({ viewport, colorScheme });
+    page.setDefaultTimeout(10_000);
+    const pageErrors = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.goto(`${origin}/#m365-mail-${operation}`);
+    await checkMail(page);
+    await checkInbox(page);
+    await checkSettings(page);
+    await checkCard(page);
+    await checkShell(page);
+    assert.deepEqual(pageErrors, []);
+    console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
+    await page.close();
+  };
+  // Every variant has its own isolated page and fixture state.
+  await Promise.all([{ width: 390, height: 720 }, { width: 1280, height: 900 }].flatMap(viewport => ["dark", "light"].map(scheme => checkVariant(viewport, scheme))));
   const expiry = await browser.newPage();
   await expiry.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await expiry.clock.install();
@@ -250,7 +301,7 @@ try {
   await expiry.getByRole("dialog").waitFor();
   await expiry.clock.fastForward(901_000);
   await expiry.getByRole("dialog").waitFor({ state: "detached" });
-  await inbox.getByText("Keine offenen Versandfreigaben.").waitFor();
+  await inbox.getByText("Keine E-Mails warten auf deine Freigabe.").waitFor();
   assert.equal(await inbox.getByRole("link").count(), 0);
   assert(await expiry.getByText(/simulierte Ausführungen: 0/).isVisible());
   await expiry.close();

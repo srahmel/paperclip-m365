@@ -2,11 +2,25 @@
 
 ## Current behavior
 
-Open `/<company>/company/settings/instance/plugins/srahmel.m365#m365-inbox`
-or use the link on a task's mail card. The section requires access
-to the host's plugin settings. It shows the first To recipient, subject,
-task, deadline and a short reference. Search narrows the visible count.
-The full preview on the task includes the complete recipients, body and
+Open **Emails** in the main navigation (`/<company>/emails`). The page lists
+every email awaiting the viewer's approval in the company with subject, first
+To recipient, task and deadline. Search narrows the visible count. The badge in
+the navigation shows the number of open emails. The same list remains in the
+plugin settings at `#m365-inbox`.
+
+Open emails also appear as cards in the first folder of the inbox
+(`/<company>/decisions`). **Review email** opens the full preview in place from
+the page, the inbox and the task. The host's inbox count, search and filters
+cover native records only and do not include these cards.
+
+The page uses the host's `page` slot and the classic sidebar its `sidebar`
+slot. The current sidebar and the inbox offer plugins no slot, so the
+`appShellOverlay` slot attaches both entries next to host elements. If the host
+markup changes, they disappear without affecting the host. The slots require
+`ui.page.register`, `ui.sidebar.register` and `ui.action.register`. An operator
+must approve these capabilities when upgrading from a version before 0.2.23.
+
+The full preview includes the complete recipients, body and
 attachments. Review the full message before sending.
 
 The authenticated `task-mail-inbox` action reads existing operations in the
@@ -54,7 +68,7 @@ expires. Opening its preview checks the current draft and refuses a mismatch.
 The send path checks the draft again. A failed refresh clears cached entries
 and displays an error. Reopening or refreshing never repeats a send.
 
-The link ends in `#m365-mail-<operationId>`. The task panel looks up the
+A direct link to a task can end in `#m365-mail-<operationId>`. The task panel looks up the
 operation in that task and checks the current snapshot before displaying it.
 Only an explicit send from the preview calls `task-mail-send` with the issue,
 operation and reviewed snapshot hash. The existing atomic reservation protects
@@ -75,9 +89,8 @@ In the host, see `packages/plugins/sdk/src/types.ts`,
 `packages/shared/src/constants.ts`, `server/src/services/attention.ts`,
 `server/src/services/attention-source-eligibility.ts` and
 `server/src/services/plugin-capability-validator.ts`. The existing task and
-settings slots cannot contribute to Decisions or its badge. A toolbar or
-overlay would require an additional UI capability and would still lack the
-native filters and counts. No new capabilities are requested.
+settings slots cannot contribute to Decisions or its badge. The cards attached
+by the overlay are a stopgap and still lack the native filters and counts.
 
 Propose an upstream plugin attention provider with these requirements.
 

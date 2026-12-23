@@ -146,7 +146,7 @@ export function registerTaskMail(input: {
           continue;
         }
         if (!row.actionable || !("snapshotHash" in row)) continue;
-        const entry = { companyId, issueId, identifier: issue.identifier ?? issueId, id: row.id,
+        const entry = { companyId, issueId, identifier: issue.identifier ?? issueId, issueTitle: issue.title, id: row.id,
           expiresAt: row.expiresAt, snapshotHash: row.snapshotHash };
         // A cache hint can only omit a label. It never grants access or authorizes a decision.
         if (params.known && typeof params.known === "object" &&

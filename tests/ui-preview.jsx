@@ -1,8 +1,7 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SettingsPage } from "../src/ui/index.js";
-import { TaskMailPanel } from "../src/ui/task-mail-panel.js";
-import { Fixture } from "./ui-preview-sdk.jsx";
+import { MailPage, MailShell, SettingsPage, TaskMailPanel } from "../src/ui/index.js";
+import { Fixture, useHostLocation, useHostNavigation } from "./ui-preview-sdk.jsx";
 import { browserCanonicalJson } from "../src/ui/operation-preview-model.js";
 
 const companyA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -10,7 +9,26 @@ const companyB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const connectionId = "22222222-2222-4222-8222-222222222222";
 const agentId = "11111111-1111-4111-8111-111111111111";
 const issueId = "44444444-4444-4444-8444-444444444444";
+/** Mirrors the host's sidebar and inbox markup that the plugin attaches to. */
+function Sidebar() {
+  const navigation = useHostNavigation();
+  return <aside className="coordinator-sidebar"><nav aria-label="Workspace navigation"><div className="design-sidebar-primary">
+    <a {...navigation.linkProps("/issues")}>Tasks</a><a {...navigation.linkProps("/decisions")}>Inbox</a><button>More</button>
+  </div></nav></aside>;
+}
+function Inbox() {
+  const [folder, setFolder] = useState("needs");
+  return <section className="coordinator-needs-you" aria-label="Inbox">
+    <div role="toolbar">Toolbar</div>
+    <div data-inbox-folders><nav aria-label="Inbox views">
+      {["needs", "waiting"].map(value => <button key={value} aria-current={folder === value ? "page" : undefined} onClick={() => setFolder(value)}>{value}</button>)}
+    </nav></div>
+    {folder === "needs" && <p data-needs-you-summary="">1 decision</p>}
+    <div data-testid="host-card">Synthetische Host-Karte</div>
+  </section>;
+}
 function App() {
+  const { pathname } = useHostLocation();
   const checkedReceipt = useRef(false);
   const [companyId, setCompany] = useState(companyA), [denied, setDenied] = useState(false), [state, setState] = useState("pending"), [executions, setExecutions] = useState(0);
   const [agentError, setAgentError] = useState(false), [ownerMissing, setOwnerMissing] = useState(false);
@@ -45,7 +63,7 @@ function App() {
     const currentFiles = taskAttachments ?? snapshot.payload.message.attachments;
     if (name === "task-mail-inbox") {
       if (companyId !== companyA || taskState !== "pending") return [];
-      const entry = { companyId, issueId, identifier: "TST-21", id: operation.id, snapshotHash: (await taskPreview(taskOperation, currentFiles)).snapshotHash, expiresAt,
+      const entry = { companyId, issueId, identifier: "TST-21", issueTitle: "Synthetische Aufgabe", id: operation.id, snapshotHash: (await taskPreview(taskOperation, currentFiles)).snapshotHash, expiresAt,
         subject: "Synthetische Freigabe", recipient: "test@example.test" };
       if (ownerMissing) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForOwner: true }];
       if (agentError) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForAgent: true }];
@@ -102,6 +120,8 @@ function App() {
   return <Fixture.Provider value={{ action }}><h1>M365 – synthetische Browserprüfung</h1><p>Simulierte Actions, keine Verbindung zu Microsoft oder Paperclip. Kein Versand.</p>
     <nav aria-label="Testszenario"><button onClick={() => setCompany(companyId === companyA ? companyB : companyA)}>Unternehmen wechseln</button><button onClick={() => setDenied(!denied)}>Zugriff {denied ? "erlauben" : "verweigern"}</button><button onClick={() => setState("unknown")}>Unbekannten Ausgang simulieren</button></nav>
     <p role="status">Unternehmen {companyId === companyA ? "A" : "B"}; simulierte Ausführungen: {executions}; Zugriff: {denied ? "verweigert" : "erlaubt"}</p>
+    <Sidebar /><MailShell key={companyId} context={{ companyId, userId: "synthetic-human" }} />
+    {pathname === "/TST/decisions" ? <Inbox /> : pathname === "/TST/emails" ? <MailPage key={companyId} context={{ companyId, userId: "synthetic-human" }} /> : <>
     <button onClick={() => setAgentError(!agentError)}>Agentenstatus wechseln</button>
     <button onClick={() => setOwnerMissing(!ownerMissing)}>Kontoinhaber wechseln</button>
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
@@ -118,7 +138,7 @@ function App() {
         <div data-testid="task-chat-composer-stack"><textarea aria-label="Antwort" /></div>
       </div>}
     </div>
-    <SettingsPage key={companyId} context={{ companyId, companyPrefix: "TST", userId: "synthetic-human" }} /></Fixture.Provider>;
+    <SettingsPage key={companyId} context={{ companyId, companyPrefix: "TST", userId: "synthetic-human" }} /></>}</Fixture.Provider>;
 }
 async function hash(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(byte => byte.toString(16).padStart(2, "0")).join("");

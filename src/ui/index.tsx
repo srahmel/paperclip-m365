@@ -15,7 +15,10 @@ import { connectionErrorText } from "./connection-status.js";
 import { AccountAccessMatrix } from "./access-matrix.js";
 import { TaskMailSettings } from "./task-mail-settings.js";
 import { MailInbox } from "./mail-inbox.js";
+import { mailStyles } from "./mail-styles.js";
 export { TaskMailPanel } from "./task-mail-panel.js";
+export { MailPage } from "./mail-inbox.js";
+export { MailShell, MailSidebar } from "./mail-shell.js";
 
 type ScaffoldStatus = {
   status: "ready";
@@ -187,13 +190,13 @@ export function SettingsPage({ context }: PluginSettingsPageProps) {
 
   return (
     <div className="m365-ui m365-settings">
-      <style>{settingsStyles + actionStyles}</style>
+      <style>{settingsStyles + actionStyles + mailStyles}</style>
       <header>
       <h2>{t.title}</h2>
       <p className="m365-hint">{locale.startsWith("de") ? "Verwalte den Zugriff deiner Agenten auf Microsoft-Konten." : "Manage your agents’ access to Microsoft accounts."}</p>
       </header>
       {context.companyId && <MailInbox key={JSON.stringify([context.companyId, context.userId])}
-        companyId={context.companyId} prefix={context.companyPrefix} locale={locale} />}
+        companyId={context.companyId} locale={locale} />}
       {context.companyId ? <AccountAccessMatrix key={`matrix:${context.companyId}:${matrixRevision}`} companyId={context.companyId} locale={locale} onSelect={(id) => { setRemoved(false); setConnectionId(id); void run(() => loadStatus({ connectionId: id })); }} /> : null}
       {removed ? <p role="status">{locale.startsWith("de") ? "Konto aus Paperclip entfernt." : "Account removed from Paperclip."}</p> : null}
       {context.companyId ? <details><summary>{locale.startsWith("de") ? "Versandfreigaben" : "Mail approvals"}</summary>
