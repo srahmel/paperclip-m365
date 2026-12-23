@@ -157,6 +157,9 @@ describe("real mail domain / host runtime / GraphClient seam", () => {
     expect(entries.map(row => row.subject).sort()).toEqual(["A", "B"]);
     expect(entries[0]).toMatchObject({ identifier: "TST-21", recipient: "to@example.test" });
     expect(JSON.stringify(entries)).not.toMatch(/Synthetic frozen body|bcc@example|contentBytes|attachmentHashes/);
+    // The task card limits the same query to its own task.
+    await f.harness.performAction("task-mail-inbox", { issueId }, human);
+    expect(vi.mocked(ctx.db.query).mock.calls.filter(call => call[0].includes("SELECT DISTINCT")).at(-1)?.[1]).toEqual([companyId, issueId, "approver"]);
     const cache = Object.fromEntries(entries.map(row => [row.id, row.snapshotHash]));
     expect((await read(cache)).every(row => row.subject === undefined)).toBe(true);
     const preview = vi.spyOn(f.service, "preview");

@@ -16,6 +16,7 @@ function App() {
   const [agentError, setAgentError] = useState(false), [ownerMissing, setOwnerMissing] = useState(false);
   const [revision, setRevision] = useState(1), [saved, setSaved] = useState(null);
   const [taskState, setTaskState] = useState("pending"), [receipt, setReceipt] = useState(null);
+  const [composer, setComposer] = useState(true);
   const [taskAttachments, setTaskAttachments] = useState(null);
   const [expiresAt] = useState(() => new Date(Date.now() + 900000).toISOString());
   const operation = { id: "33333333-3333-4333-8333-333333333333", companyId, connectionId, agentId, operationType: "mail-send", resource: "mailbox:self", state,
@@ -41,9 +42,10 @@ function App() {
   async function action(name, parameters) {
     if (denied) throw new Error("synthetic_permission_denied");
     const taskOperation = { ...operation, state: taskState, issueId, receiptStatus: receipt, sentAt: receipt ? new Date().toISOString() : null };
+    const currentFiles = taskAttachments ?? snapshot.payload.message.attachments;
     if (name === "task-mail-inbox") {
       if (companyId !== companyA || taskState !== "pending") return [];
-      const entry = { companyId, issueId, identifier: "TST-21", id: operation.id, snapshotHash: "a".repeat(64), expiresAt,
+      const entry = { companyId, issueId, identifier: "TST-21", id: operation.id, snapshotHash: (await taskPreview(taskOperation, currentFiles)).snapshotHash, expiresAt,
         subject: "Synthetische Freigabe", recipient: "test@example.test" };
       if (ownerMissing) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForOwner: true }];
       if (agentError) return [{ companyId, issueId, identifier: "TST-21", id: operation.id, expiresAt, waitingForAgent: true }];
@@ -51,7 +53,7 @@ function App() {
     }
     if (name === "task-mail-list" && ownerMissing) return [{ id: operation.id, companyId, issueId, state: "waiting_for_owner", reason: null, actionable: false, expiresAt, receiptStatus: null, sentAt: null }];
     if (name === "task-mail-list") return companyId === companyA ? [
-      taskOperation,
+      { ...taskOperation, snapshotHash: (await taskPreview(taskOperation, currentFiles)).snapshotHash },
       { ...taskOperation, id: "receipt", state: "succeeded", receiptStatus: checkedReceipt.current ? "confirmed" : "unconfirmed" },
       { ...taskOperation, id: "closed", state: "invalidated", reason: "closed" },
       { ...taskOperation, id: "expired", state: "expired" },
@@ -60,7 +62,6 @@ function App() {
       checkedReceipt.current = true;
       return { issueId, operationId: "receipt", confirmed: true };
     }
-    const currentFiles = taskAttachments ?? snapshot.payload.message.attachments;
     if (name === "task-mail-preview") return taskPreview(taskOperation, currentFiles);
     if (name === "task-mail-attachment-options") return { companyId, issueId, files: [{ id: "file-a", name: "Aufgabendatei.txt", byteSize: 1 }] };
     if (name === "task-mail-edit-attachments") {
@@ -104,7 +105,19 @@ function App() {
     <button onClick={() => setAgentError(!agentError)}>Agentenstatus wechseln</button>
     <button onClick={() => setOwnerMissing(!ownerMissing)}>Kontoinhaber wechseln</button>
     <button disabled={taskState !== "succeeded"} onClick={() => setReceipt("confirmed")}>Versandnachweis simulieren</button>
-    <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
+    <button onClick={() => setComposer(!composer)}>Eingabefeld umschalten</button>
+    {/* Mirrors the host: the slot sits in the thread header, the composer in a dock below the scroller. */}
+    <div data-testid="task-chat-thread" style={{ display: "flex", flexDirection: "column", height: "38rem" }}>
+      <div data-testid="task-chat-scroller" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div data-testid="slot-frame" style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 12 }}>
+          <TaskMailPanel context={{ companyId, entityType: "issue", entityId: issueId }} />
+        </div>
+        <div style={{ height: "80rem" }}>Synthetischer Verlauf</div>
+      </div>
+      {composer && <div data-testid="task-chat-composer-dock" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div data-testid="task-chat-composer-stack"><textarea aria-label="Antwort" /></div>
+      </div>}
+    </div>
     <SettingsPage key={companyId} context={{ companyId, companyPrefix: "TST", userId: "synthetic-human" }} /></Fixture.Provider>;
 }
 async function hash(bytes) {

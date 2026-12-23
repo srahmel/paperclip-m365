@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { usePluginAction, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 import type { MailReceiptStatus, OperationState } from "../governance/types.js";
 import { PreviewExpiry, previewIsCurrent, type OperationPreview } from "./governance-model.js";
@@ -6,17 +7,44 @@ import { buildOperationPreview, type PreviewModel } from "./operation-preview-mo
 import { OperationPreviewContent } from "./operation-preview.js";
 import { emptyAttachmentEdit, encodeSelectedFile, TaskMailAttachments } from "./task-mail-attachments.js";
 import { actionStyles, Button } from "./action-controls.js";
+import { useComposerMount } from "./composer-mount.js";
 
 type TaskMailRequest = { id: string; companyId: string; issueId: string; state: OperationState | "waiting_for_agent" | "waiting_for_owner"; snapshotHash?: string;
   reason?: "closed" | "stale" | "generation_changed" | "withdrawn" | "assignment" | "unavailable" | "expired" | null;
   expiresAt: string; receiptStatus: MailReceiptStatus | null; sentAt: string | null };
 
-// Without left or right, the fixed notice keeps the horizontal position of the task column.
-const noticeStyles = `
-.m365-ui .m365-mail-notice { position: fixed; top: 4rem; z-index: 20; max-width: calc(100vw - 2rem); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
-`;
+type MailLabel = { snapshotHash: string; subject: string; recipient: string };
+const inboxHref = "../company/settings/instance/plugins/srahmel.m365#m365-inbox";
 
-const dialogDivider = "1px solid var(--border, #808080)";
+// Match Paperclip's own request cards and dialogs through its theme tokens.
+const mailStyles = `
+:has(> .m365-empty) { display: none; }
+.m365-ui.m365-mail-card { box-sizing: border-box; max-height: 45dvh; overflow-y: auto; padding: 14px 18px; border: 1px solid var(--border, #808080); border-radius: 12px;
+  background: var(--card, Canvas); color: var(--card-foreground, CanvasText); box-shadow: 0 1px 3px rgb(0 0 0 / .1); font-size: 14px; line-height: 20px; }
+.m365-ui .m365-mail-head, .m365-ui .m365-mail-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.m365-ui .m365-mail-head { flex-wrap: wrap; column-gap: 12px; row-gap: 0; }
+.m365-ui .m365-mail-row { margin-top: 12px; }
+.m365-ui .m365-mail-row + .m365-mail-row { padding-top: 12px; border-top: 1px solid var(--border, #808080); }
+.m365-ui .m365-mail-text { flex: 1; min-width: 0; }
+.m365-ui .m365-mail-text p { margin: 0; overflow-wrap: anywhere; }
+.m365-ui .m365-mail-text .m365-mail-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m365-ui .m365-muted { color: var(--muted-foreground, inherit); font-size: 12px; line-height: 18px; }
+.m365-ui a.m365-muted, .m365-ui .m365-link { text-decoration: underline; text-underline-offset: 2px; }
+.m365-ui .m365-dialog { position: fixed; inset: 0; box-sizing: border-box; width: min(44rem, calc(100% - 1rem)); max-height: 85dvh; margin: auto; padding: 0; overflow: hidden;
+  border: 1px solid var(--border, #808080); border-radius: 8px; background: var(--background, Canvas); color: var(--foreground, CanvasText);
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / .1); font-size: 14px; line-height: 20px; }
+.m365-ui .m365-dialog::backdrop { background: rgb(0 0 0 / .5); }
+.m365-ui .m365-dialog-frame { display: flex; flex-direction: column; max-height: calc(85dvh - 2px); }
+.m365-ui .m365-dialog-frame > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 8px 24px; }
+.m365-ui .m365-dialog-frame > header h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1; }
+.m365-ui .m365-dialog-body { min-height: 0; padding: 8px 24px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.m365-ui .m365-dialog-body dt { margin-top: 10px; }
+.m365-ui .m365-dialog-body .m365-muted p { margin: 10px 0 0; }
+.m365-ui .m365-dialog-frame > footer { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--border, #808080); }
+@media (max-width: 639px) {
+  .m365-ui .m365-dialog-frame > footer { flex-direction: column-reverse; }
+}
+`;
 
 function linkedMailOperation(): string | null {
   if (typeof window === "undefined") return null;
@@ -36,7 +64,7 @@ const copy = {
     unavailable: "Die verlinkte Versandfreigabe ist abgelaufen oder nicht verfügbar.",
     waiting_for_owner: "Eine E-Mail wartet auf deine Freigabe, kann aber noch nicht geöffnet werden: Für das Microsoft-Konto ist kein Kontoinhaber hinterlegt. Melde dich in den Microsoft-365-Einstellungen für dieses Konto erneut an. Der Agent muss die E-Mail danach neu vorbereiten.",
     ownerLink: "Microsoft-365-Einstellungen öffnen",
-    noticeOne: "1 E-Mail wartet auf Versandfreigabe", noticeMany: "E-Mails warten auf Versandfreigabe",
+    openOne: "1 E-Mail wartet auf deine Freigabe", openMany: "E-Mails warten auf deine Freigabe", to: "An", inbox: "Meine Versandfreigaben",
     waiting_for_agent: "Der zuständige Agent hat einen Fehler gemeldet. Die Anfrage bleibt offen. Sobald der Agent wieder verfügbar ist, kannst du die E-Mail prüfen.",
     closed: "Aufgabe abgeschlossen oder abgebrochen. Kein Versand möglich.",
     assignment: "Die Zuweisung hat sich geändert. Kein Versand möglich.",
@@ -55,7 +83,7 @@ const copy = {
     unavailable: "The linked approval has expired or is unavailable.",
     waiting_for_owner: "An email is awaiting your approval but cannot be opened yet: this Microsoft account has no owner on record. Sign in to this account again in the Microsoft 365 settings. The agent must then prepare the email again.",
     ownerLink: "Open Microsoft 365 settings",
-    noticeOne: "1 email awaiting your approval", noticeMany: "emails awaiting your approval",
+    openOne: "1 email awaiting your approval", openMany: "emails awaiting your approval", to: "To", inbox: "My email approvals",
     waiting_for_agent: "The assigned agent encountered an error. This request is still pending. You can review it once the agent is available again.",
     closed: "Task closed or cancelled. Sending is disabled.",
     assignment: "Assignment changed. Sending is disabled.",
@@ -83,6 +111,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   const getPreview = usePluginAction("task-mail-preview");
   const send = usePluginAction("task-mail-send");
   const reject = usePluginAction("task-mail-reject");
+  const getLabels = usePluginAction("task-mail-inbox");
   const recheck = usePluginAction("task-mail-recheck");
   const editAttachments = usePluginAction("task-mail-edit-attachments");
   const [rows, setRows] = useState<TaskMailRequest[] | null>(null);
@@ -96,16 +125,10 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
   const generation = useRef(0);
   const openedLink = useRef(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [card, setCard] = useState<HTMLElement | null>(null);
-  const [cardVisible, setCardVisible] = useState(true);
-
-  // Paperclip opens long tasks at the latest comment, which leaves this card far above the visible area.
-  useEffect(() => {
-    if (!card) return;
-    const observer = new IntersectionObserver(entries => setCardVisible(entries.at(-1)!.isIntersecting));
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [card]);
+  const [origin, setOrigin] = useState<HTMLElement | null>(null);
+  const [labels, setLabels] = useState<Record<string, MailLabel>>({});
+  // Keep the outcome of a decision in the card instead of moving it out of sight.
+  const [decided, setDecided] = useState<string[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -159,6 +182,7 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
       companyId: string; issueId: string; id: string; state: OperationState;
     };
     if (outcome.companyId !== companyId || outcome.issueId !== issueId || outcome.id !== operationId) throw new Error("scope_mismatch");
+    setDecided(items => [...items, operationId]);
     if (generation.current === current) setRows(items => items?.map(item => item.id === operationId ? { ...item, state: outcome.state } : item) ?? null);
   });
 
@@ -207,75 +231,107 @@ function ScopedTaskMail({ companyId, issueId, linkedOperation }: { companyId: st
     }
   }
 
-  if (!rows?.length && !error && !showDialog) return null;
+  const isOpen = (item: TaskMailRequest) => item.state === "pending" || item.state === "waiting_for_owner" || item.state === "waiting_for_agent";
   const previous = (item: TaskMailRequest) => ["invalidated", "expired", "rejected"].includes(item.state);
-  const history = rows?.filter(previous) ?? [];
-  const waiting = rows?.filter(item => item.state === "pending" || item.state === "waiting_for_owner") ?? [];
-  function showWaiting() {
-    if (waiting.length === 1 && waiting[0]!.state === "pending") void openReview(waiting[0]!.id);
-    else card?.scrollIntoView({ block: "center" });
-  }
-  return <section ref={setCard} className="m365-ui" aria-label={t.title}>
-    <style>{actionStyles + noticeStyles}</style>
-    {!cardVisible && !showDialog && waiting.length > 0 && <div className="m365-mail-notice">
-      <Button variant="primary" disabled={busy} onClick={showWaiting}>↑ {waiting.length === 1 ? t.noticeOne : `${waiting.length} ${t.noticeMany}`}</Button>
-    </div>}
-    <h3>{t.title}</h3>
-    {rows?.length ? <a href="../company/settings/instance/plugins/srahmel.m365#m365-inbox" style={{ textDecoration: "underline" }}>
-      {t === copy.de ? "Meine Versandfreigaben" : "My email approvals"}
-    </a> : null}
-    {error && !showDialog && <p role="alert">{t.error}</p>}
-    {rows?.filter(item => !previous(item)).map(item => <article key={item.id}>
-      <p>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && <time dateTime={item.sentAt}>{new Date(item.sentAt).toLocaleString(locale)}</time>}</p>
-      {item.state === "waiting_for_owner" && <a href="../company/settings/instance/plugins/srahmel.m365#m365-inbox" style={{ textDecoration: "underline" }}>{t.ownerLink}</a>}
-      {(item.state === "waiting_for_agent" || item.state === "waiting_for_owner") && <p><time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time> · {item.id.slice(0, 8)}</p>}
+  const current = rows?.filter(item => isOpen(item) || decided.includes(item.id)) ?? [];
+  const earlier = rows?.filter(item => !current.includes(item)) ?? [];
+  const history = earlier.filter(previous);
+  const open = current.filter(isOpen);
+  const showError = error && !showDialog;
+  const mount = useComposerMount(origin, current.length > 0 || showError);
+
+  // Subject and recipient are display hints. The review always loads and verifies the exact snapshot.
+  const labelKey = open.filter(item => item.state === "pending").map(item => `${item.id}:${item.snapshotHash}`).join();
+  useEffect(() => {
+    if (!labelKey) return;
+    let active = true;
+    void getLabels({ issueId }).then(value => {
+      const entries = value as (Partial<MailLabel> & { id: string; companyId: string; issueId: string })[];
+      if (!active || !Array.isArray(entries)) return;
+      setLabels(Object.fromEntries(entries.filter(entry => entry.companyId === companyId && entry.issueId === issueId && entry.subject !== undefined)
+        .map(entry => [entry.id, { snapshotHash: entry.snapshotHash!, subject: entry.subject!, recipient: entry.recipient ?? "" }])));
+    }).catch(() => { if (active) setLabels({}); });
+    return () => { active = false; };
+  }, [companyId, getLabels, issueId, labelKey]);
+
+  const time = (value: string) => <time dateTime={value}>{new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</time>;
+  const row = (item: TaskMailRequest) => {
+    const known = labels[item.id];
+    const label = known && known.snapshotHash === item.snapshotHash ? known : undefined;
+    return <article key={item.id} className="m365-mail-row">
+      <div className="m365-mail-text">
+        {label && <p className="m365-mail-subject" title={label.subject}>{label.subject}</p>}
+        {item.state === "pending"
+          ? <p className={label ? "m365-muted" : undefined}>{label?.recipient && <>{t.to} {label.recipient} · </>}{t.expires} {time(item.expiresAt)}{!label && <> · {item.id.slice(0, 8)}</>}</p>
+          : <p className={label ? "m365-muted" : undefined}>{t[item.receiptStatus ?? item.reason ?? item.state]} {item.sentAt && time(item.sentAt)}</p>}
+        {item.state === "waiting_for_owner" && <a className="m365-link" href={inboxHref}>{t.ownerLink}</a>}
+        {(item.state === "waiting_for_agent" || item.state === "waiting_for_owner") && <p className="m365-muted">{time(item.expiresAt)} · {item.id.slice(0, 8)}</p>}
+        {item.receiptStatus === "unconfirmed" && unmatched === item.id && <p role="status">{t.unmatched}</p>}
+      </div>
       {item.receiptStatus === "unconfirmed" && <Button disabled={busy} onClick={() => void run(async () => {
-        const current = generation.current;
+        const started = generation.current;
         const result = await recheck({ issueId, operationId: item.id }) as { issueId: string; operationId: string; confirmed: boolean };
         if (result.issueId !== issueId || result.operationId !== item.id) throw new Error("scope_mismatch");
         const next = await list({ issueId }) as TaskMailRequest[];
-        if (!Array.isArray(next) || next.some(row => row.companyId !== companyId || row.issueId !== issueId)) throw new Error("scope_mismatch");
-        if (generation.current === current) { setRows(next); setUnmatched(result.confirmed ? null : item.id); }
+        if (!Array.isArray(next) || next.some(entry => entry.companyId !== companyId || entry.issueId !== issueId)) throw new Error("scope_mismatch");
+        if (generation.current === started) { setRows(next); setUnmatched(result.confirmed ? null : item.id); }
       })}>{t.recheck}</Button>}
-      {item.receiptStatus === "unconfirmed" && unmatched === item.id && <p role="status">{t.unmatched}</p>}
-      {item.state === "pending" && <>
-        <p>{t.expires} <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString(locale)}</time> · {item.id.slice(0, 8)}</p>
-        <Button disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</Button>
-      </>}
-    </article>)}
-    {history.length > 0 && <details>
-      <summary>{t.history} ({history.length})</summary>
-      {history.map(item => <p key={item.id}>{t[item.reason ?? item.state]} · <code>{item.id.slice(0, 8)}</code></p>)}
-    </details>}
-    {showDialog && <dialog ref={dialogRef} aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}
-      style={{ position: "fixed", inset: 0, margin: "auto", width: "min(44rem, calc(100% - 1rem))", maxHeight: "85dvh", overflow: "hidden", padding: 0,
-        border: dialogDivider, borderRadius: "0.75rem", background: "var(--background, Canvas)", color: "var(--foreground, CanvasText)" }}>
-      <div style={{ display: "flex", flexDirection: "column", maxHeight: "calc(85dvh - 2px)" }}>
-        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", padding: "0.75rem", borderBottom: dialogDivider }}>
-          <h4 style={{ fontWeight: 700 }}>{t.review}</h4>
-          <Button onClick={closeReview}>{t.close}</Button>
+      {item.state === "pending" && <Button variant={open.length === 1 ? "primary" : "secondary"} disabled={busy} onClick={() => void openReview(item.id)}>{t.review}</Button>}
+    </article>;
+  };
+
+  const heading = open.length === 1 ? t.openOne : open.length ? `${open.length} ${t.openMany}` : t.title;
+  const card = (current.length > 0 || showError) && <section className="m365-ui m365-mail-card" aria-label={heading}>
+    <div className="m365-mail-head"><strong>{heading}</strong><a className="m365-muted" href={inboxHref}>{t.inbox}</a></div>
+    {showError && <p role="alert">{t.error}</p>}
+    {current.map(row)}
+  </section>;
+  const dialog = showDialog && createPortal(<div className="m365-ui ph-mask ph-sensitive">
+    <dialog ref={dialogRef} className="m365-dialog" aria-label={t.review} onCancel={event => { event.preventDefault(); closeReview(); }}>
+      <div className="m365-dialog-frame">
+        <header>
+          <h2>{t.review}</h2>
+          <Button variant="ghost" onClick={closeReview}>{t.close}</Button>
         </header>
-        <div tabIndex={0} style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: "0.75rem" }}>
+        <div className="m365-dialog-body" tabIndex={0}>
           {unavailable && <p role="alert">{t.unavailable}</p>}
           {error && <p role="alert">{t.error}</p>}
           {review && <>
-            <OperationPreviewContent model={review.model} locale={locale} />
+            <OperationPreviewContent model={review.model} locale={locale} messageFirst />
             {(review.preview.snapshot.payload as { version?: number }).version !== 2 && <TaskMailAttachments companyId={companyId} issueId={issueId} operationId={review.preview.operation.id}
               attached={attachedFiles.map(file => ({ name: file.name, bytes: file.contentBytes.length / 4 * 3 - (file.contentBytes.match(/=*$/)?.[0].length ?? 0) }))}
               edit={attachmentEdit} setEdit={setAttachmentEdit} locale={locale} busy={busy} apply={() => void run(async () => {
                 const operationId = review.preview.operation.id;
-                const current = generation.current;
+                const started = generation.current;
                 const files = await Promise.all(attachmentEdit.picked.map(encodeSelectedFile));
                 await acceptPreview(await editAttachments({ issueId, operationId, snapshotHash: review.preview.snapshotHash, files,
-                  issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId, current);
+                  issueAttachmentIds: attachmentEdit.issueAttachmentIds, remove: attachmentEdit.remove }), operationId, started);
               })} />}
           </>}
         </div>
-        {review && <footer className="m365-actions m365-mail-actions" style={{ padding: "0.75rem", borderTop: dialogDivider }}>
+        {review && <footer>
+          <Button disabled={busy} onClick={() => void decision(false)}>{t.reject}</Button>
           <Button variant="primary" disabled={!canSend} onClick={() => void decision(true)}>{t.send}</Button>
-          <Button variant="danger" disabled={busy} onClick={() => void decision(false)}>{t.reject}</Button>
         </footer>}
       </div>
-    </dialog>}
-  </section>;
+    </dialog>
+  </div>, document.body);
+
+  const inline = !mount && card;
+  return <>
+    <style>{actionStyles + mailStyles}</style>
+    {/* The host frames this slot even without content, so an empty slot hides its own frame. */}
+    <span ref={setOrigin} hidden className={inline || earlier.length ? undefined : "m365-empty"} />
+    {mount && card && createPortal(card, mount)}
+    {inline}
+    {earlier.length > 0 && <section className="m365-ui" aria-label={t.title}>
+      <strong>{t.title}</strong>
+      {earlier.filter(item => !previous(item)).map(row)}
+      {history.length > 0 && <details>
+        <summary>{t.history} ({history.length})</summary>
+        {history.map(item => <p key={item.id}>{t[item.reason ?? item.state]} · <code>{item.id.slice(0, 8)}</code></p>)}
+      </details>}
+    </section>}
+    {dialog}
+  </>;
 }

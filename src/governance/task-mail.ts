@@ -127,7 +127,8 @@ export function registerTaskMail(input: {
       FROM ${operations} AS o JOIN ${connections} AS c ON c.company_id=o.company_id AND c.id=o.connection_id
       WHERE o.company_id=$1 AND o.operation_type='mail-send' AND o.issue_id IS NOT NULL
         AND o.state='pending' AND o.expires_at>now() AND c.status='connected'
-        AND (${mailSenderSql("c", "$2::text")} OR ${mailOwnerNoticeSql("o", "c", "$2::text")})`, [companyId, userId]);
+        AND (${mailSenderSql("c", "$3::text")} OR ${mailOwnerNoticeSql("o", "c", "$3::text")})
+        AND ($2::uuid IS NULL OR o.issue_id=$2::uuid)`, [companyId, params.issueId === undefined ? null : uuid(params.issueId), userId]);
     const entries = [];
     for (const { issueId } of tasks) {
       const issue = await ctx.issues.get(issueId, companyId);

@@ -9,9 +9,9 @@ const html = `<!doctype html><html lang="de"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>M365 synthetic UI check</title>
 <style>
-  :root { color-scheme: light; --background: #fff; --foreground: #202020; --border: #ccc; }
+  :root { color-scheme: light; --background: #fff; --foreground: #202020; --border: #e5e5e5; --card: #fff; --primary: #171717; --primary-foreground: #fafafa; --input: #e5e5e5; --muted-foreground: #737373; }
   @media (prefers-color-scheme: dark) {
-    :root { color-scheme: dark; --background: #191919; --foreground: #fafafa; --border: #404040; }
+    :root { color-scheme: dark; --background: #191919; --foreground: #fafafa; --border: #404040; --card: #171717; --primary: #ebebeb; --primary-foreground: #171717; --input: #404040; --muted-foreground: #a3a3a3; }
   }
   body { font: 16px system-ui; margin: 20px; max-width: 1000px; background: var(--background); color: var(--foreground); }
   button, input, select, textarea { font: inherit; max-width: 100%; box-sizing: border-box; }

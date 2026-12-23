@@ -3,7 +3,7 @@
 ## Current behavior
 
 Open `/<company>/company/settings/instance/plugins/srahmel.m365#m365-inbox`
-or use the link on a task's Microsoft 365 card. The section requires access
+or use the link on a task's mail card. The section requires access
 to the host's plugin settings. It shows the first To recipient, subject,
 task, deadline and a short reference. Search narrows the visible count.
 The full preview on the task includes the complete recipients, body and
@@ -33,12 +33,17 @@ owner must sign in to the account again. That renews the connection and
 invalidates the open requests, so the agent must prepare them again. Preparing
 the same message replaces its invalidated request.
 
-Paperclip opens long tasks at the latest comment, so the card at the top of
-the task can be out of view. While it is and a request is pending, the card
-shows a fixed notice with the number of requests. The notice opens a single
-request for review and scrolls to the card if there are several. It never
-sends or decides. It is part of the existing task slot and needs no
-additional capability.
+Open requests appear in a card directly above the task's composer, where
+Paperclip shows its own pending requests. The card lists the subject, first
+recipient and deadline of each email and opens the review. It never sends or
+decides by itself. The outcome of a decision stays in the card until the page
+is reloaded. Earlier requests remain in the plugin slot at the top of the task.
+The host has no plugin slot at the composer, so the existing task slot renders
+the card there through a portal and needs no additional capability. If the
+task has no composer, the card stays in its slot. Subject and recipient come
+from `task-mail-inbox`, limited to the task, and are display hints only. If
+they are unavailable or belong to another snapshot, the card shows the short
+reference instead.
 
 The list refreshes every 30 seconds while visible and on returning to the
 page. Expiry also removes entries locally. Labels are reused in memory only

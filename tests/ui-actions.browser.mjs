@@ -5,6 +5,8 @@ import { startUiPreview } from "../scripts/preview-ui.mjs";
 const operation = "33333333-3333-4333-8333-333333333333";
 const { server, origin } = await startUiPreview(0);
 let browser;
+const cardOf = page => page.locator(".m365-mail-card");
+const panelOf = page => page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
 
 async function checkControls(container, expected) {
   const controls = await container.locator('button:visible, input[type="file"]:visible, summary:visible').evaluateAll(elements => elements.map(control => {
@@ -16,12 +18,14 @@ async function checkControls(container, expected) {
       bordered: parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle === "solid" && style.borderTopColor !== "rgba(0, 0, 0, 0)",
       filled: style.backgroundColor !== "rgba(0, 0, 0, 0)", disabled: control.matches(":disabled"), opacity: style.opacity };
   }));
+  // Paperclip uses 36px buttons on wide screens. Touch layouts keep the larger target.
+  const minimum = await container.evaluate(() => innerWidth < 640) ? 44 : 36;
   for (const label of expected) assert(controls.some(control => control.label === label), `Missing visible control: ${label}`);
   for (const control of controls) {
     assert(control.label, "An action is missing a visible label");
-    assert(control.height >= 44, `${control.label}: touch target is only ${control.height}px`);
+    assert(control.height >= minimum, `${control.label}: touch target is only ${control.height}px`);
     if (control.kind === "SUMMARY") continue;
-    assert(control.bordered || control.filled, `${control.label}: missing visible button styling`);
+    if (control.variant !== "ghost") assert(control.bordered || control.filled, `${control.label}: missing visible button styling`);
     if (control.variant === "primary") assert(control.filled, `${control.label}: missing primary fill`);
     if (control.kind === "BUTTON" && control.disabled) {
       assert(Number(control.opacity) < 1, `${control.label}: disabled button looks enabled`);
@@ -40,6 +44,12 @@ async function checkMail(page) {
   } finally {
     await regression.evaluate(style => style.remove());
   }
+  const text = await dialog.innerText();
+  assert(text.indexOf("test@example.test") >= 0 && text.indexOf("test@example.test") < text.indexOf("Synthetische Freigabe") &&
+    text.indexOf("Synthetische Freigabe") < text.indexOf("Nur Testdaten."), "The email must read as recipient, subject and text");
+  assert.doesNotMatch(text, /synthetic-tenant/, "Technical IDs must stay collapsed");
+  await dialog.getByText("Technische Angaben (vollständig)").last().click();
+  assert.match(await dialog.innerText(), /synthetic-tenant/);
   const before = await send.boundingBox();
   const preview = dialog.locator('div[tabindex="0"]');
   await preview.press("End");
@@ -47,7 +57,7 @@ async function checkMail(page) {
   const after = await send.boundingBox();
   assert(Math.abs(before.y - after.y) < 1 && after.y + after.height <= page.viewportSize().height, "Send moved off screen while scrolling the preview");
   const reject = await dialog.getByRole("button", { name: "Ablehnen" }).boundingBox();
-  assert(Math.max(reject.x - after.x - after.width, reject.y - after.y - after.height) >= 8, "Send and reject are not separated");
+  assert(Math.max(reject.x - after.x - after.width, after.x - reject.x - reject.width, reject.y - after.y - after.height) >= 8, "Send and reject are not separated");
   await dialog.getByRole("checkbox", { name: "synthetic.bin aus der Mail entfernen" }).check();
   assert(await send.isDisabled(), "Send must be disabled during unapplied attachment edits");
   await checkControls(dialog, ["Auswahl verwerfen"]);
@@ -61,10 +71,11 @@ async function checkMail(page) {
   assert.equal(focus, "solid", "Keyboard focus is missing on Send");
   await dialog.getByRole("button", { name: "Schließen" }).click();
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Opening the preview executed an action");
-  const panel = page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
+  const panel = panelOf(page);
   await panel.getByText("Frühere Anfragen (2)").click();
   await panel.getByText(/Aufgabe abgeschlossen oder abgebrochen/).waitFor();
-  assert.equal(await panel.getByRole("button", { name: "E-Mail prüfen" }).count(), 1);
+  assert.equal(await panel.getByRole("button", { name: "E-Mail prüfen" }).count(), 0);
+  assert.equal(await cardOf(page).getByRole("button", { name: "E-Mail prüfen" }).count(), 1);
   await panel.getByRole("button", { name: "Gesendete Elemente erneut prüfen" }).click();
   await panel.getByText(/Versand in Gesendete Elemente bestätigt/).waitFor();
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible(), "Reconciliation must never dispatch a message");
@@ -98,7 +109,7 @@ async function checkInbox(page) {
   await inbox.getByText(/Wartet auf die Anmeldung des Kontoinhabers/).waitFor();
   assert.equal(await inbox.getByRole("link", { name: /E-Mail prüfen/ }).count(), 0);
   assert.doesNotMatch(await inbox.innerText(), /Synthetische Freigabe|test@example.test/);
-  const panel = page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
+  const panel = cardOf(page);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await panel.getByText(/kein Kontoinhaber hinterlegt/).waitFor();
   assert.equal(await panel.getByRole("button", { name: "E-Mail prüfen" }).count(), 0);
@@ -119,7 +130,7 @@ async function checkInbox(page) {
   const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
   await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
   await review.getByRole("button", { name: "Schließen" }).click();
-  await page.getByRole("link", { name: "Meine Versandfreigaben", exact: true }).click();
+  await cardOf(page).getByRole("link", { name: "Meine Versandfreigaben", exact: true }).click();
   await page.waitForURL("**/TST/company/settings/instance/plugins/srahmel.m365#m365-inbox");
   await link.waitFor();
   await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
@@ -130,23 +141,33 @@ async function checkInbox(page) {
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
 }
 
-async function checkNotice(page) {
+async function checkCard(page) {
   await page.goto(`${origin}/TST/issues/TST-21`);
-  const panel = page.getByRole("region", { name: "Microsoft 365 · E-Mail-Versand" });
-  await panel.getByRole("button", { name: "E-Mail prüfen" }).waitFor();
-  const notice = panel.getByRole("button", { name: /1 E-Mail wartet auf Versandfreigabe/ });
-  await page.evaluate(() => scrollTo(0, 0));
-  await notice.waitFor({ state: "detached" });
-  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-  await notice.waitFor();
-  await checkControls(page.locator(".m365-mail-notice"), ["↑ 1 E-Mail wartet auf Versandfreigabe"]);
-  const box = await notice.boundingBox();
-  const { width, height } = page.viewportSize();
-  assert(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, "The notice is outside the viewport");
+  const card = cardOf(page);
+  await card.getByText("1 E-Mail wartet auf deine Freigabe").waitFor();
+  await card.getByText("Synthetische Freigabe").waitFor();
+  await card.getByText(/An test@example\.test/).waitFor();
+  await checkControls(card, ["E-Mail prüfen"]);
+  // The card belongs directly above the composer and stays there while the thread scrolls.
+  const composer = page.getByTestId("task-chat-composer-stack");
+  const gap = async () => { const above = await card.boundingBox(), below = await composer.boundingBox(); return below.y - above.y - above.height; };
+  assert(await gap() >= 0 && await gap() <= 12, "The card is not directly above the composer");
+  await page.getByTestId("task-chat-scroller").evaluate(node => node.scrollTo(0, node.scrollHeight));
+  assert(await gap() >= 0 && await gap() <= 12, "The card moved away from the composer");
+  assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "The card overflows horizontally");
+  assert.equal(await card.count(), 1);
+  if (process.env.M365_UI_SHOTS) await card.locator("xpath=ancestor::*[@data-testid='task-chat-thread']").screenshot({ path: `${process.env.M365_UI_SHOTS}/card-${page.viewportSize().width}.png` });
+  // Without a composer the card falls back to the task's plugin slot.
+  const toggle = page.getByRole("button", { name: "Eingabefeld umschalten" });
+  await toggle.click();
+  await page.getByTestId("slot-frame").locator(".m365-mail-card").waitFor();
+  await toggle.click();
+  await page.locator('[data-m365-mail-card] .m365-mail-card').waitFor();
+  assert.equal(await card.count(), 1);
   const review = page.getByRole("dialog", { name: "E-Mail prüfen" });
-  await notice.click();
+  await card.getByRole("button", { name: "E-Mail prüfen" }).click();
   await review.getByRole("button", { name: "Geprüfte Mail jetzt senden" }).waitFor();
-  assert.equal(await notice.count(), 0);
+  if (process.env.M365_UI_SHOTS) await page.screenshot({ path: `${process.env.M365_UI_SHOTS}/dialog-${page.viewportSize().width}.png` });
   await review.getByRole("button", { name: "Schließen" }).click();
   // Following the same link again after closing must reopen the review.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -157,6 +178,14 @@ async function checkNotice(page) {
     assert.equal(new URL(page.url()).hash, "");
   }
   assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
+  // The outcome of a decision stays in the card. Without requests neither the card nor the slot frame remains.
+  await card.getByRole("button", { name: "E-Mail prüfen" }).click();
+  await review.getByRole("button", { name: "Ablehnen" }).click();
+  await card.getByText("Abgelehnt").waitFor();
+  assert(await page.getByText(/simulierte Ausführungen: 0/).isVisible());
+  await page.getByRole("button", { name: "Unternehmen wechseln" }).click();
+  await card.waitFor({ state: "detached" });
+  await page.getByTestId("slot-frame").waitFor({ state: "hidden" });
 }
 
 async function checkSettings(page) {
@@ -206,7 +235,7 @@ try {
       await checkMail(page);
       await checkInbox(page);
       await checkSettings(page);
-      await checkNotice(page);
+      await checkCard(page);
       assert.deepEqual(pageErrors, []);
       console.log(`Checked mail and settings actions at ${viewport.width}px in ${colorScheme} mode`);
       await page.close();
